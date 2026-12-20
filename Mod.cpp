@@ -1,0 +1,821 @@
+#include <Geode/Geode.hpp>
+#include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/PauseLayer.hpp>
+#include <Geode/modify/PlayLayer.hpp>
+#include <Geode/ui/Popup.hpp>
+
+#include "Replay.hpp"
+
+#include <array>
+#include <chrono>
+#include <deque>
+
+using namespace geode::prelude;
+
+namespace {
+using Clock = std::chrono::steady_clock;
+constexpr double stepTime = 1.0 / fw::ticksPerSecond;
+constexpr int sampleEvery = 60;
+
+enum class Mode { Idle, Record, Baseline, Trial, Showcase };
+enum class Action { Record, Save, Analyze, Showcase, Import, Export, Stop };
+
+const std::array<ccColor3B, 8> colors{{
+    {255, 106, 101}, {255, 170, 90}, {255, 226, 109}, {241, 241, 251},
+    {133, 245, 161}, {105, 209, 255}, {179, 153, 255}, {180, 201, 207}
+}};
+constexpr std::array<char const*, 8> bands{"1", "2", "3", "4", "5-6", "7-8", "9-10", "11+"};
+
+struct TrailPoint {
+    int tick;
+    CCPoint position;
+};
+struct Marker {
+    int tick;
+    CCPoint position;
+    fw::Window window;
+};
+
+fw::Options settings() {
+    auto* mod = Mod::get();
+    return {
+        static_cast<int>(mod->getSettingValue<int64_t>("radius")),
+        static_cast<int>(mod->getSettingValue<int64_t>("lookahead")),
+        mod->getSettingValue<bool>("move-release"),
+        static_cast<int>(mod->getSettingValue<int64_t>("first-click")),
+        static_cast<int>(mod->getSettingValue<int64_t>("last-click"))
+    };
+}
+
+bool allowed(PlayLayer* play) {
+    return play && play->m_level && play->m_level->m_levelType == GJLevelType::Editor
+        && !play->m_isPlatformer;
+}
+
+void alert(std::string const& message) {
+    FLAlertLayer::create("Frame Window Showcase", message, "OK")->show();
+}
+
+std::uint64_t levelKey(PlayLayer* play) {
+    auto const& data = play->m_level->m_levelString;
+    return fw::fingerprint(std::string_view(data.data(), data.size()));
+}
+
+fw::Sample sample(PlayLayer* play, int tick) {
+    auto const& p1 = play->m_player1->getPosition();
+    auto const& p2 = play->m_player2 ? play->m_player2->getPosition() : CCPoint{};
+    return {tick, p1.x, p1.y, p2.x, p2.y, play->m_gameState.m_isDualMode};
+}
+
+bool matches(fw::Sample const& a, fw::Sample const& b) {
+    constexpr float tolerance = 0.25f;
+    return a.dual == b.dual && std::abs(a.x - b.x) <= tolerance && std::abs(a.y - b.y) <= tolerance
+        && (!a.dual || (std::abs(a.x2 - b.x2) <= tolerance && std::abs(a.y2 - b.y2) <= tolerance));
+}
+
+ccColor4F rgba(ccColor3B color, float alpha = 1.f) {
+    return {color.r / 255.f, color.g / 255.f, color.b / 255.f, alpha};
+}
+
+struct Session {
+    PlayLayer* owner = nullptr;
+    Mode mode = Mode::Idle;
+    std::optional<Action> request;
+    std::optional<fw::Replay> imported;
+    fw::Replay replay;
+    fw::Options options{};
+    fw::Results results;
+    std::vector<fw::Click> clicks;
+    std::vector<fw::Input> trial;
+    std::vector<fw::Input> pendingInputs;
+    fw::Search search;
+    std::uint64_t key = 0;
+    std::uint64_t replayKey = 0;
+    std::size_t runInput = 0;
+    std::size_t proofIndex = 0;
+    std::size_t currentClick = 0;
+    std::size_t scanEnd = 0;
+    std::size_t displayClick = 0;
+    int tick = 0;
+    int stepsWithoutTick = 0;
+    int trialOffset = 0;
+    int trialStop = 0;
+    int trialChange = 0;
+    int trialPress = 0;
+    double accumulator = 0;
+    bool testInstalled = false;
+    bool oldTest = false;
+    bool resetting = false;
+    bool forwarding = false;
+    bool restartPending = false;
+    bool waitingRetry = false;
+    bool clockMismatch = false;
+    bool referenceImport = false;
+    bool finishByCompletion = false;
+    bool trailEnabled = true;
+
+    CCNode* hud = nullptr;
+    CCLabelBMFont* status = nullptr;
+    CCDrawNode* draw = nullptr;
+    std::array<CCLabelBMFont*, 8> counts{};
+    std::array<CCLabelBMFont*, 32> markerText{};
+    std::array<int, 8> totals{};
+    std::deque<TrailPoint> trail;
+    std::deque<Marker> markers;
+    std::string message;
+
+    bool active() const { return mode != Mode::Idle; }
+
+    bool busy() const { return active() || request.has_value() || imported.has_value(); }
+
+    void attach(PlayLayer* play) {
+        if (owner == play) return;
+        *this = Session{};
+        owner = play;
+        key = levelKey(play);
+    }
+
+    void say(std::string text) {
+        message = std::move(text);
+        log::info("{}", message);
+    }
+
+    void createHud() {
+        if (hud) return;
+        hud = CCNode::create();
+        hud->setID("frame-window-hud"_spr);
+        owner->addChild(hud, 101);
+        draw = CCDrawNode::create();
+        hud->addChild(draw);
+        auto size = CCDirector::sharedDirector()->getWinSize();
+        auto label = [this](CCPoint pos, float scale) {
+            auto* node = CCLabelBMFont::create("", "bigFont.fnt");
+            node->setScale(scale);
+            node->setAnchorPoint({0.f, 0.5f});
+            node->setPosition(pos);
+            hud->addChild(node, 1);
+            return node;
+        };
+        status = label({8.f, 13.f}, 0.33f);
+        for (std::size_t i = 0; i < counts.size(); ++i) {
+            counts[i] = label({8.f, size.height - 14.f - 14.f * static_cast<float>(7 - i)}, 0.39f);
+            counts[i]->setColor(colors[i]);
+        }
+        for (auto*& node : markerText) node = label({}, 0.31f);
+    }
+
+    void clearTimeline() {
+        accumulator = 0;
+        tick = 0;
+        stepsWithoutTick = 0;
+        runInput = 0;
+        proofIndex = 0;
+        displayClick = 0;
+        clockMismatch = false;
+        pendingInputs.clear();
+        totals.fill(0);
+        trail.clear();
+        markers.clear();
+    }
+
+    void resetGame() {
+        if (!testInstalled) {
+            oldTest = owner->m_isTestMode;
+            testInstalled = true;
+        }
+        clearTimeline();
+        owner->m_isTestMode = true;
+        owner->m_replayRandSeed = replay.seed;
+        // The vanilla reset reads the replay seed when m_useReplay is set.
+        // Restore normal input dispatch before running any simulated ticks.
+        owner->m_useReplay = true;
+        resetting = true;
+        owner->resetLevelFromStart();
+        resetting = false;
+        owner->m_useReplay = false;
+        owner->m_isTestMode = true;
+        owner->m_queuedButtons.clear();
+        owner->updateTestModeLabel();
+    }
+
+    void resetClean() {
+        restoreTestFlag();
+        resetting = true;
+        owner->resetLevelFromStart();
+        resetting = false;
+        owner->updateTestModeLabel();
+    }
+
+    void restoreTestFlag() {
+        if (!testInstalled) return;
+        owner->m_isTestMode = oldTest;
+        testInstalled = false;
+    }
+
+    void conclude(std::string text, bool reset) {
+        mode = Mode::Idle;
+        waitingRetry = false;
+        pendingInputs.clear();
+        say(std::move(text));
+        if (reset) restartPending = true;
+    }
+
+    void startRecording() {
+        replay = {};
+        replay.seed = static_cast<std::uint64_t>(Clock::now().time_since_epoch().count()) | 1ull;
+        results.clear();
+        waitingRetry = false;
+        mode = Mode::Record;
+        resetGame();
+        say("Grabando macro...");
+    }
+
+    void captureProof() {
+        if (tick > 0 && owner->m_player1 && (replay.proof.empty() || replay.proof.back().tick < tick)) {
+            replay.proof.push_back(sample(owner, tick));
+        }
+    }
+
+    void saveRecording(bool complete) {
+        captureProof();
+        replay.endTick = tick;
+        replay.completed = complete;
+        if (!fw::validInputs(replay.inputs, replay.endTick)) {
+            conclude("No hay una macro utilizable. Graba al menos un click.", !complete);
+            return;
+        }
+        auto saved = fw::saveReplay(key, replay);
+        conclude(saved ? "Macro guardada. Pausa para medir." : "No se pudo guardar la macro.", !complete);
+    }
+
+    bool load(bool analyzing) {
+        auto stored = fw::readReplay(key);
+        if (!stored) {
+            say("Graba una macro o importa un .gdr.json primero.");
+            return false;
+        }
+        replay = std::move(*stored);
+        replayKey = fw::fingerprint(fw::encode(replay));
+        options = settings();
+        clicks = fw::findClicks(replay.inputs, replay.endTick, options.moveRelease);
+        results = fw::readResults(key, replayKey, options, clicks.size());
+        if (clicks.empty()) {
+            say("La macro no tiene pulsaciones de salto.");
+            return false;
+        }
+        if (analyzing) {
+            currentClick = static_cast<std::size_t>(options.first - 1);
+            scanEnd = options.last == 0 ? clicks.size() : std::min(clicks.size(), static_cast<std::size_t>(options.last));
+            if (currentClick >= scanEnd) {
+                say("El rango de clicks no existe en esta macro.");
+                return false;
+            }
+        } else if (std::none_of(results.begin(), results.end(), [](auto const& window) { return window.has_value(); })) {
+            say("Mide la macro con los ajustes actuales antes del showcase.");
+            return false;
+        }
+        return true;
+    }
+
+    void begin(Action action) {
+        if (action == Action::Save && mode == Mode::Record && !waitingRetry) {
+            saveRecording(false);
+            return;
+        }
+        if (action == Action::Stop) {
+            conclude("Detenido.", active() || testInstalled);
+            return;
+        }
+        if (owner->m_isPlatformer || owner->m_useReplay || owner->m_isIgnoreDamageEnabled) {
+            say("Usa una copia clasica sin replay nativo ni modo invulnerable.");
+            return;
+        }
+        if (owner->m_isPracticeMode) owner->togglePracticeMode(false);
+        if (action == Action::Record) {
+            startRecording();
+            return;
+        }
+        if (!load(action == Action::Analyze)) return;
+
+        trailEnabled = Mod::get()->getSettingValue<bool>("trail");
+        referenceImport = false;
+        mode = action == Action::Analyze ? Mode::Baseline : Mode::Showcase;
+        resetGame();
+        say(mode == Mode::Baseline ? "Verificando la macro original..." : "SHOWCASE | 240 TPS");
+    }
+
+    void beginImport() {
+        replay = std::move(*imported);
+        imported.reset();
+        if (owner->m_useReplay || owner->m_isIgnoreDamageEnabled) {
+            say("Desactiva el replay nativo y la invulnerabilidad para importar.");
+            return;
+        }
+        if (owner->m_isPracticeMode) owner->togglePracticeMode(false);
+        referenceImport = true;
+        mode = Mode::Baseline;
+        resetGame();
+        say("Verificando la macro importada...");
+    }
+
+    void beginTrial() {
+        while (currentClick < scanEnd) {
+            if (!results[currentClick]) {
+                auto const& click = clicks[currentClick];
+                if (auto next = search.next(click, options.radius)) {
+                    trialOffset = *next;
+                    int originalPress = replay.inputs[click.press].tick;
+                    trialPress = originalPress + trialOffset;
+                    trialChange = std::min(originalPress, trialPress);
+                    trialStop = fw::trialEnd(replay.inputs, click, trialOffset, options.lookahead, replay.endTick);
+                    finishByCompletion = replay.completed && trialStop == replay.endTick;
+                    if (finishByCompletion) trialStop = std::min(fw::maxTicks, trialStop + fw::ticksPerSecond);
+                    trial = fw::trialInputs(replay.inputs, click, trialOffset);
+                    mode = Mode::Trial;
+                    resetGame();
+                    return;
+                }
+                results[currentClick] = search.window;
+                if (!fw::saveResults(key, replayKey, options, results)) {
+                    conclude("Error al guardar las mediciones.", true);
+                    return;
+                }
+            }
+            ++currentClick;
+            search = {};
+        }
+        conclude("Medicion lista. Pausa y elige Showcase.", true);
+    }
+
+    void verifyBaseline(bool died, bool completed) {
+        if (referenceImport && !died) {
+            if (tick == 1 || tick % sampleEvery == 0 || completed) captureProof();
+            if (completed) {
+                replay.endTick = tick;
+                auto firstAfterEnd = std::upper_bound(replay.inputs.begin(), replay.inputs.end(), tick,
+                    [](int value, fw::Input const& input) { return value < input.tick; });
+                if (firstAfterEnd == replay.inputs.begin()
+                    || std::any_of(firstAfterEnd, replay.inputs.end(), [](auto const& input) { return input.down; })) {
+                    conclude("La macro importada no coincide con el final del nivel.", true);
+                    return;
+                }
+                replay.inputs.erase(firstAfterEnd, replay.inputs.end());
+                conclude(fw::saveReplay(key, replay) ? "Macro importada. Pausa para medir."
+                    : "No se pudo guardar la macro importada.", true);
+                return;
+            }
+        }
+        if (died || (completed && (!replay.completed || tick != replay.endTick))
+            || (!referenceImport && tick >= replay.endTick && replay.completed != completed)) {
+            conclude("La macro se desincronizo. Revisa la copia del nivel y los mods activos.", true);
+            return;
+        }
+        if (tick < replay.endTick) return;
+        if (referenceImport) {
+            conclude("La macro importada no llego al final del nivel.", true);
+            return;
+        }
+        search = {};
+        beginTrial();
+    }
+
+    void showClick(fw::Click const& click, std::optional<fw::Window> const& result) {
+        if (!result) return;
+        auto const& input = replay.inputs[click.press];
+        auto* player = input.playerOne ? owner->m_player1 : owner->m_player2;
+        if (!player) return;
+        markers.push_back({tick, player->getPosition(), *result});
+        ++totals[fw::bucket(result->width())];
+    }
+
+    void afterStep() {
+        if (clockMismatch) {
+            conclude("Reloj incompatible. Desactiva CBF y otros mods de fisica.", true);
+            return;
+        }
+        bool died = owner->m_playerDied || (owner->m_player1 && owner->m_player1->m_isDead)
+            || (owner->m_gameState.m_isDualMode && owner->m_player2 && owner->m_player2->m_isDead);
+        bool completed = owner->m_levelEndAnimationStarted || owner->m_hasCompletedLevel;
+        if (mode == Mode::Record) {
+            if (died) {
+                // Retry the attempt without replacing the last saved macro.
+                waitingRetry = true;
+                say("Intento fallido. Se grabara el siguiente intento.");
+            } else if (tick > fw::maxTicks || replay.inputs.size() > fw::maxInputs) {
+                conclude("La macro supero el limite de grabacion.", true);
+            } else {
+                if (tick == 1 || tick % sampleEvery == 0) captureProof();
+                if (completed) saveRecording(true);
+            }
+            return;
+        }
+
+        bool unmodifiedPrefix = mode == Mode::Trial && tick < trialChange;
+        if ((mode == Mode::Baseline && !referenceImport) || mode == Mode::Showcase || unmodifiedPrefix) {
+            while (!died && proofIndex < replay.proof.size() && replay.proof[proofIndex].tick <= tick) {
+                if (!matches(replay.proof[proofIndex++], sample(owner, tick))) {
+                    conclude("La trayectoria no coincide con la macro guardada.", true);
+                    return;
+                }
+            }
+        }
+        if (mode == Mode::Baseline) {
+            verifyBaseline(died, completed);
+        } else if (mode == Mode::Trial) {
+            if ((died || completed) && unmodifiedPrefix) {
+                conclude("La prueba se desincronizo antes del click modificado.", true);
+                return;
+            }
+            if (died || completed || tick >= trialStop) {
+                search.observe(!died && tick >= trialPress && (completed || !finishByCompletion));
+                // Reset only after returning from the engine's update call.
+                restartPending = true;
+            }
+        } else if (mode == Mode::Showcase) {
+            if (died || (completed && (!replay.completed || tick != replay.endTick))
+                || (tick >= replay.endTick && replay.completed && !completed)) {
+                conclude("El showcase se desincronizo.", true);
+                return;
+            }
+            while (displayClick < clicks.size() && replay.inputs[clicks[displayClick].press].tick <= tick) {
+                showClick(clicks[displayClick], results[displayClick]);
+                ++displayClick;
+            }
+            if (trailEnabled && tick % 3 == 0 && (trail.empty() || trail.back().tick < tick)) {
+                trail.push_back({tick, owner->m_player1->getPosition()});
+            }
+            if (completed || tick >= replay.endTick) {
+                conclude("SHOWCASE | Fin de la macro", false);
+                if (!completed) owner->pauseGame(false);
+            }
+        }
+    }
+
+    void render() {
+        createHud();
+        std::string text = message;
+        if (mode == Mode::Record && !waitingRetry) text = fmt::format("REC | {} inputs | {:.1f}s", replay.inputs.size(), tick * stepTime);
+        if (mode == Mode::Baseline) text = fmt::format("Verificando macro | {:.1f}s", tick * stepTime);
+        if (mode == Mode::Trial) text = fmt::format("Midiendo click {}/{} | {:+} ticks", currentClick + 1, scanEnd, trialOffset);
+        status->setString(text.c_str());
+
+        bool visible = mode == Mode::Showcase || (mode == Mode::Idle && message.starts_with("SHOWCASE"));
+        draw->clear();
+        for (std::size_t i = 0; i < counts.size(); ++i) {
+            counts[i]->setVisible(visible);
+            if (visible) counts[i]->setString(fmt::format("{}   {}", bands[i], totals[i]).c_str());
+        }
+        for (auto* node : markerText) node->setVisible(false);
+        if (!visible || !owner->m_player1) return;
+        auto* parent = owner->m_player1->getParent();
+        if (!parent) return;
+        while (!trail.empty() && tick - trail.front().tick > 190) trail.pop_front();
+        while (!markers.empty() && tick - markers.front().tick > 240) markers.pop_front();
+
+        auto screen = [&](CCPoint pt) { return hud->convertToNodeSpace(parent->convertToWorldSpace(pt)); };
+        for (std::size_t i = 1; i < trail.size(); ++i) {
+            auto a = screen(trail[i - 1].position);
+            auto b = screen(trail[i].position);
+            // A teleport should leave a break in the trail.
+            float dx = a.x - b.x, dy = a.y - b.y;
+            if (dx * dx + dy * dy <= 80.f * 80.f) {
+                float alpha = 0.8f * (1.f - static_cast<float>(tick - trail[i].tick) / 205.f);
+                draw->drawSegment(a, b, 0.7f, {1.f, 1.f, 1.f, alpha});
+            }
+        }
+        auto size = CCDirector::sharedDirector()->getWinSize();
+        std::size_t markerIndex = 0;
+        for (auto it = markers.rbegin(); it != markers.rend() && markerIndex < markerText.size(); ++it) {
+            auto pt = screen(it->position);
+            if (pt.x < -15.f || pt.y < -15.f || pt.x > size.width + 15.f || pt.y > size.height + 15.f) continue;
+            auto color = colors[fw::bucket(it->window.width())];
+            constexpr float tau = 6.283185307f;
+            for (int i = 0; i < 18; ++i) {
+                float a = tau * i / 18, b = tau * (i + 1) / 18;
+                CCPoint from{pt.x + 7.f * std::cos(a), pt.y + 7.f * std::sin(a)};
+                CCPoint to{pt.x + 7.f * std::cos(b), pt.y + 7.f * std::sin(b)};
+                draw->drawSegment(from, to, 2.4f, {0.06f, 0.08f, 0.12f, 0.9f});
+                draw->drawSegment(from, to, 1.15f, rgba(color));
+            }
+            auto* node = markerText[markerIndex++];
+            node->setColor(color);
+            node->setString(fmt::format("{}{}", it->window.width(), it->window.capped() ? "+" : "").c_str());
+            node->setPosition({pt.x + 10.f, pt.y + 3.f});
+            node->setVisible(true);
+        }
+    }
+};
+
+Session session;
+
+std::optional<std::string> makeCsv(PlayLayer* play) {
+    auto key = levelKey(play);
+    auto replay = fw::readReplay(key);
+    if (!replay) return std::nullopt;
+    auto opts = settings();
+    auto clicks = fw::findClicks(replay->inputs, replay->endTick, opts.moveRelease);
+    auto results = fw::readResults(key, fw::fingerprint(fw::encode(*replay)), opts, clicks.size());
+    if (std::none_of(results.begin(), results.end(), [](auto const& window) { return window.has_value(); })) {
+        return std::nullopt;
+    }
+    std::string csv = "click,player,tick,seconds,early_ticks,late_ticks,width_ticks,lower_bound,lookahead_ticks\n";
+    for (std::size_t i = 0; i < clicks.size(); ++i) {
+        if (!results[i]) continue;
+        auto const& window = *results[i];
+        auto const& input = replay->inputs[clicks[i].press];
+        csv += fmt::format("{},{},{},{:.6f},{},{},{},{},{}\n", i + 1,
+            input.playerOne ? 1 : 2, input.tick, input.tick * stepTime,
+            window.early, window.late, window.width(), window.capped(), opts.lookahead);
+    }
+    return csv;
+}
+}
+
+class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
+    void handleButton(bool down, int button, bool playerOne) {
+        auto& s = session;
+        if (static_cast<GJBaseGameLayer*>(s.owner) != this || !s.active() || s.forwarding || s.waitingRetry || button < 1 || button > 3) {
+            GJBaseGameLayer::handleButton(down, button, playerOne);
+            return;
+        }
+        if (s.mode == Mode::Record) {
+            s.pendingInputs.push_back({0, button, playerOne, down});
+        }
+    }
+
+    void processCommands(float dt, bool isHalfTick, bool isLastTick) {
+        auto& s = session;
+        if (static_cast<GJBaseGameLayer*>(s.owner) != this || !s.active() || s.waitingRetry || s.resetting || dt <= 0.f) {
+            GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+            return;
+        }
+        if (isHalfTick) {
+            s.clockMismatch = true;
+            GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+            return;
+        }
+        ++s.tick;
+        GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+
+        // Dispatch at the same point in the engine for recording and playback.
+        // The game's input queue is consumed above, before player physics.
+        s.forwarding = true;
+        auto send = [&](fw::Input const& input) {
+            GJBaseGameLayer::handleButton(input.down, input.button, input.playerOne);
+        };
+        if (s.mode == Mode::Record) {
+            for (auto input : s.pendingInputs) {
+                input.tick = s.tick;
+                send(input);
+                s.replay.inputs.push_back(input);
+            }
+            s.pendingInputs.clear();
+        } else {
+            auto const& inputs = s.mode == Mode::Trial ? s.trial : s.replay.inputs;
+            while (s.runInput < inputs.size() && inputs[s.runInput].tick == s.tick) {
+                send(inputs[s.runInput++]);
+            }
+        }
+        s.forwarding = false;
+    }
+
+    void update(float dt) {
+        auto& s = session;
+        if (static_cast<GJBaseGameLayer*>(s.owner) != this || s.resetting || !std::isfinite(dt)) {
+            GJBaseGameLayer::update(dt);
+            return;
+        }
+        if (s.owner->m_isPaused) return;
+        if (s.request) {
+            auto action = *s.request;
+            s.request.reset();
+            s.begin(action);
+        }
+        if (s.imported) s.beginImport();
+        if (s.restartPending) {
+            s.restartPending = false;
+            if (s.mode == Mode::Trial) s.beginTrial();
+            else s.resetClean();
+        }
+        if (!s.active() || s.waitingRetry) {
+            GJBaseGameLayer::update(dt);
+            if (static_cast<GJBaseGameLayer*>(s.owner) == this) s.render();
+            return;
+        }
+        if (s.owner->m_isPracticeMode || s.owner->m_isIgnoreDamageEnabled) {
+            s.conclude("La macro se detuvo al cambiar de modo.", true);
+            s.render();
+            return;
+        }
+
+        bool fast = s.mode == Mode::Baseline || s.mode == Mode::Trial;
+        if (!fast) s.accumulator += std::clamp(static_cast<double>(dt), 0.0, 0.1);
+        auto deadline = Clock::now() + std::chrono::milliseconds(8);
+        auto initialMode = s.mode;
+        for (int i = 0; i < (fast ? 384 : 24); ++i) {
+            if (fast && i > 0 && Clock::now() >= deadline) break;
+            if (!fast) {
+                if (s.accumulator + 1e-7 < stepTime) break;
+                s.accumulator = std::max(0.0, s.accumulator - stepTime);
+            }
+            auto previousTick = s.tick;
+            GJBaseGameLayer::update(static_cast<float>(stepTime));
+            if (static_cast<GJBaseGameLayer*>(s.owner) != this) return;
+            s.stepsWithoutTick = s.tick == previousTick ? s.stepsWithoutTick + 1 : 0;
+            if (s.stepsWithoutTick >= 2 * fw::ticksPerSecond) {
+                s.conclude("El nivel dejo de avanzar durante la macro.", true);
+                break;
+            }
+            s.clockMismatch = s.clockMismatch || s.tick > previousTick + 1;
+            s.afterStep();
+            if (s.mode != initialMode || s.restartPending || s.waitingRetry || s.owner->m_isPaused) break;
+        }
+        s.render();
+    }
+};
+
+class $modify(ShowcasePlayLayer, PlayLayer) {
+    void resetLevel() {
+        auto& s = session;
+        if (s.owner != this || s.resetting) {
+            PlayLayer::resetLevel();
+            return;
+        }
+        if (s.mode == Mode::Record) {
+            s.clearTimeline();
+            s.replay.inputs.clear();
+            s.replay.proof.clear();
+            s.waitingRetry = false;
+            m_replayRandSeed = s.replay.seed;
+            m_useReplay = true;
+            s.resetting = true;
+            PlayLayer::resetLevel();
+            s.resetting = false;
+            m_useReplay = false;
+            m_isTestMode = true;
+            m_queuedButtons.clear();
+            return;
+        }
+        if (s.active()) {
+            s.conclude("La macro se detuvo al reiniciar el nivel.", false);
+        } else {
+            s.message.clear();
+        }
+        s.restartPending = false;
+        s.restoreTestFlag();
+        s.clearTimeline();
+        PlayLayer::resetLevel();
+    }
+
+    void onExit() {
+        if (session.owner == this) {
+            session.restoreTestFlag();
+            session = Session{};
+        }
+        PlayLayer::onExit();
+    }
+};
+
+namespace {
+class ShowcasePopup final : public Popup {
+public:
+    static ShowcasePopup* create(PauseLayer* pause, PlayLayer* play) {
+        auto* dialog = new ShowcasePopup;
+        if (dialog->initPanel(pause, play)) {
+            dialog->autorelease();
+            return dialog;
+        }
+        delete dialog;
+        return nullptr;
+    }
+
+private:
+    PauseLayer* m_pause = nullptr;
+    PlayLayer* m_play = nullptr;
+
+    bool initPanel(PauseLayer* pause, PlayLayer* play) {
+        if (!Popup::init(300.f, 192.f)) return false;
+        setTitle("Frame Window Showcase", "goldFont.fnt", 0.69f);
+        m_pause = pause;
+        m_play = play;
+        auto* help = CCLabelBMFont::create("Macros locales y ventanas a 240 TPS", "bigFont.fnt");
+        help->setScale(0.36f);
+        help->setPosition({150.f, 145.f});
+        m_mainLayer->addChild(help);
+
+        bool busy = session.owner == play && session.busy();
+        bool canSave = busy && session.mode == Mode::Record && !session.waitingRetry;
+        if (busy) {
+            addButton(Action::Save, "Guardar tramo", {150.f, 105.f}, canSave);
+            addButton(Action::Stop, "Detener", {150.f, 58.f}, true);
+        } else {
+            addButton(Action::Record, "Grabar", {78.f, 108.f}, true);
+            addButton(Action::Import, "Importar", {222.f, 108.f}, true);
+            addButton(Action::Analyze, "Medir", {78.f, 73.f}, true);
+            addButton(Action::Showcase, "Showcase", {222.f, 73.f}, true);
+            addButton(Action::Export, "Exportar CSV", {150.f, 38.f}, true);
+        }
+        return true;
+    }
+
+    void addButton(Action action, char const* title, CCPoint at, bool enabled) {
+        auto* sprite = ButtonSprite::create(title);
+        auto* item = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(ShowcasePopup::choose));
+        item->setTag(static_cast<int>(action));
+        item->setScale(0.7f);
+        item->setEnabled(enabled);
+        if (!enabled) sprite->setOpacity(110);
+        m_buttonMenu->addChildAtPosition(item, Anchor::BottomLeft, at);
+    }
+
+    void choose(CCObject* sender) {
+        if (PlayLayer::get() != m_play || !allowed(m_play)) return;
+        auto action = static_cast<Action>(sender->getTag());
+        if (action == Action::Import) {
+            importMacro();
+            return;
+        }
+        if (action == Action::Export) {
+            exportCsv();
+            return;
+        }
+        session.attach(m_play);
+        session.request = action;
+        Ref<PauseLayer> pause = m_pause;
+        onClose(nullptr);
+        pause->onResume(nullptr);
+    }
+
+    void importMacro() {
+        Ref<PlayLayer> play = m_play;
+        Ref<PauseLayer> pause = m_pause;
+        file::FilePickOptions opts;
+        opts.filters.push_back({"Macro GDR JSON", {"*.gdr.json", "*.json", "*.gdr"}});
+        onClose(nullptr);
+        async::spawn(file::pick(file::PickMode::OpenFile, std::move(opts)),
+            [play, pause](file::PickResult result) {
+                if (PlayLayer::get() != play.data() || !play->m_isPaused) return;
+                if (result.isErr()) {
+                    alert("El selector de archivos no pudo abrirse.");
+                    return;
+                }
+                auto chosen = result.unwrap();
+                if (!chosen) return;
+                auto macro = fw::readGdr(*chosen);
+                if (!macro) {
+                    alert("El archivo debe ser un GDR en JSON con datos validos.");
+                    return;
+                }
+                session.attach(play.data());
+                if (session.busy()) return;
+                session.imported = std::move(macro);
+                pause->onResume(nullptr);
+            });
+    }
+
+    void exportCsv() {
+        auto csv = makeCsv(m_play);
+        if (!csv) {
+            alert("Mide al menos un click con los ajustes actuales.");
+            return;
+        }
+        file::FilePickOptions opts;
+        opts.defaultPath = fw::pathFor(levelKey(m_play), ".csv");
+        opts.filters.push_back({"Tabla CSV", {"*.csv"}});
+        onClose(nullptr);
+        async::spawn(file::pick(file::PickMode::SaveFile, std::move(opts)),
+            [csv = std::move(*csv)](file::PickResult result) {
+                if (result.isErr()) {
+                    alert("El selector de archivos no pudo abrirse.");
+                    return;
+                }
+                auto path = result.unwrap();
+                if (!path) return;
+                alert(file::writeStringSafe(*path, csv).isOk() ? "CSV guardado." : "No se pudo escribir el CSV.");
+            });
+    }
+};
+}
+
+class $modify(ShowcasePauseLayer, PauseLayer) {
+    void customSetup() {
+        PauseLayer::customSetup();
+        if (!allowed(PlayLayer::get()) || !m_mainLayer) return;
+        auto* menu = CCMenu::create();
+        menu->setID("frame-window-pause-menu"_spr);
+        menu->setPosition({0.f, 0.f});
+        auto* sprite = ButtonSprite::create("Frame Windows");
+        auto* button = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(ShowcasePauseLayer::openPanel));
+        auto size = CCDirector::sharedDirector()->getWinSize();
+        button->setScale(0.52f);
+        button->setPosition({size.width - 53.f, 16.f});
+        menu->addChild(button);
+        m_mainLayer->addChild(menu, 20);
+    }
+
+    void openPanel(CCObject*) {
+        if (auto* play = PlayLayer::get(); allowed(play)) {
+            if (auto* dialog = ShowcasePopup::create(this, play)) dialog->show();
+        }
+    }
+};

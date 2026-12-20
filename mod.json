@@ -1,0 +1,55 @@
+{
+  "geode": "6.1.0",
+  "gd": {
+    "android": "2.2091",
+    "win": "2.2091"
+  },
+  "id": "lukas.frame-window-showcase",
+  "name": "Frame Window Showcase",
+  "version": "v1.0.0",
+  "developer": "Lukas",
+  "description": "Record a local replay, test jump timings, and show the measured windows in-game.",
+  "settings": {
+    "radius": {
+      "type": "int",
+      "name": "Radio por lado (ticks)",
+      "description": "Adelanta y atrasa cada click hasta esta distancia.",
+      "default": 12,
+      "min": 1,
+      "max": 60
+    },
+    "lookahead": {
+      "type": "int",
+      "name": "Horizonte (ticks)",
+      "description": "Ticks a sobrevivir tras el click. 0 prueba hasta el final de la macro.",
+      "default": 180,
+      "min": 0,
+      "max": 960
+    },
+    "move-release": {
+      "type": "bool",
+      "name": "Mantener duracion de la pulsacion",
+      "description": "Mueve la pulsacion y su soltada juntas. Desactivado, la soltada queda fija.",
+      "default": false
+    },
+    "first-click": {
+      "type": "int",
+      "name": "Medir desde el click",
+      "default": 1,
+      "min": 1,
+      "max": 20000
+    },
+    "last-click": {
+      "type": "int",
+      "name": "Medir hasta el click (0 = ultimo)",
+      "default": 0,
+      "min": 0,
+      "max": 20000
+    },
+    "trail": {
+      "type": "bool",
+      "name": "Mostrar estela",
+      "default": true
+    }
+  }
+}

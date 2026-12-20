@@ -1,0 +1,46 @@
+#include "../src/Timing.hpp"
+
+#include <cassert>
+
+int main() {
+    using namespace fw;
+
+    std::vector<Input> macro{
+        {4, 1, true, true}, {5, 1, false, true}, {7, 1, true, false},
+        {8, 1, false, false}, {11, 1, true, true}, {14, 1, true, false}
+    };
+    assert(validInputs(macro, 24));
+    auto clicks = findClicks(macro, 24, false);
+    assert(clicks.size() == 3);
+    assert(clicks[0].earliest == -3 && clicks[0].latest == 2);
+    assert(trialInputs(macro, clicks[0], 3).empty());
+    auto shifted = trialInputs(macro, clicks[0], 2);
+    assert(!shifted[0].playerOne && shifted[0].tick == 5);
+    assert(shifted[1].playerOne && shifted[1].tick == 6);
+    assert(shifted[2].tick == 7);
+
+    auto holds = findClicks(macro, 24, true);
+    assert(holds[0].release == 2 && holds[0].latest == 3);
+    shifted = trialInputs(macro, holds[0], 3);
+    assert(shifted[1].tick == 7 && shifted[3].tick == 10);
+    assert(trialEnd(macro, holds[0], 3, 5, 24) == 15);
+    assert(trialEnd(macro, holds[0], -2, 0, 24) == 24);
+    assert(trialEnd(macro, holds[0], 3, 100, 24) == 24);
+
+    Search search;
+    assert(search.next(clicks[0], 2) == -1);
+    search.observe(true);
+    assert(search.next(clicks[0], 2) == -2);
+    search.observe(true);
+    assert(search.next(clicks[0], 2) == 1);
+    search.observe(true);
+    assert(search.next(clicks[0], 2) == 2);
+    search.observe(false);
+    assert(!search.next(clicks[0], 2));
+    assert(search.window.width() == 4 && search.window.earlyCapped && !search.window.lateCapped);
+
+    auto fixed = findClicks({{1, 1, true, true}, {1, 1, true, false}}, 2, false);
+    assert(fixed.size() == 1 && fixed[0].earliest == 0 && fixed[0].latest == 0);
+    assert(!validInputs({{3, 1, true, true}, {2, 1, true, false}}, 3));
+    assert(bucket(1) == 0 && bucket(6) == 4 && bucket(10) == 6 && bucket(11) == 7);
+}

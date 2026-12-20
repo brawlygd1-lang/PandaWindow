@@ -1,0 +1,159 @@
+#pragma once
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+namespace fw {
+constexpr int ticksPerSecond = 240;
+constexpr int maxTicks = 10 * 60 * ticksPerSecond;
+constexpr std::size_t maxInputs = 20000;
+
+struct Input {
+    int tick;
+    int button;
+    bool playerOne;
+    bool down;
+};
+
+struct Click {
+    std::size_t press;
+    std::optional<std::size_t> release;
+    int earliest;
+    int latest;
+};
+
+struct Window {
+    int early = 0;
+    int late = 0;
+    bool earlyCapped = false;
+    bool lateCapped = false;
+
+    int width() const { return early + late + 1; }
+    bool capped() const { return earlyCapped || lateCapped; }
+};
+
+inline int channel(Input const& input) {
+    return (input.playerOne ? 0 : 3) + input.button - 1;
+}
+
+inline bool validInputs(std::vector<Input> const& inputs, int endTick) {
+    if (inputs.empty() || inputs.size() > maxInputs || endTick < 1 || endTick > maxTicks) {
+        return false;
+    }
+    int previous = 1;
+    for (auto const& input : inputs) {
+        if (input.tick < previous || input.tick > endTick || input.button < 1 || input.button > 3) {
+            return false;
+        }
+        previous = input.tick;
+    }
+    return true;
+}
+
+inline std::vector<Click> findClicks(std::vector<Input> const& inputs, int endTick, bool moveRelease) {
+    // Neighbouring events on the same button bound how far the press can move.
+    // Events from the other player keep their original order and timing.
+    std::optional<std::size_t> next[6]{};
+    std::optional<std::size_t> following[6]{};
+    int previous[6]{};
+    std::vector<Click> clicks;
+    std::vector<std::optional<std::size_t>> nextEvent(inputs.size());
+    std::vector<std::optional<std::size_t>> eventAfterNext(inputs.size());
+    for (std::size_t i = inputs.size(); i-- > 0;) {
+        auto key = channel(inputs[i]);
+        nextEvent[i] = next[key];
+        eventAfterNext[i] = following[key];
+        following[key] = next[key];
+        next[key] = i;
+    }
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        auto const& input = inputs[i];
+        auto key = channel(input);
+        if (input.down && input.button == 1) {
+            auto nextSame = nextEvent[i];
+            auto paired = moveRelease && nextSame && !inputs[*nextSame].down
+                ? nextSame : std::nullopt;
+            auto barrier = paired ? eventAfterNext[i] : nextSame;
+            int lastMovingTick = paired ? inputs[*paired].tick : input.tick;
+            int lower = std::max(1, previous[key] + 1) - input.tick;
+            int upper = (barrier ? inputs[*barrier].tick - 1 : endTick) - lastMovingTick;
+            clicks.push_back({i, paired, std::min(0, lower), std::max(0, upper)});
+        }
+        previous[key] = input.tick;
+    }
+    return clicks;
+}
+
+inline std::vector<Input> trialInputs(std::vector<Input> const& original, Click const& click, int offset) {
+    auto changed = original;
+    if (offset < click.earliest || offset > click.latest) {
+        return {};
+    }
+    changed[click.press].tick += offset;
+    if (click.release) {
+        changed[*click.release].tick += offset;
+    }
+    std::stable_sort(changed.begin(), changed.end(), [](auto const& a, auto const& b) {
+        return a.tick < b.tick;
+    });
+    return changed;
+}
+
+inline int trialEnd(std::vector<Input> const& original, Click const& click,
+    int offset, int lookahead, int endTick) {
+    if (lookahead == 0) {
+        return endTick;
+    }
+    int tick = original[click.release.value_or(click.press)].tick;
+    return std::min(endTick, tick + std::max(0, offset) + lookahead);
+}
+
+inline int bucket(int width) {
+    if (width <= 4) return width - 1;
+    if (width <= 6) return 4;
+    if (width <= 8) return 5;
+    if (width <= 10) return 6;
+    return 7;
+}
+
+struct Search {
+    int side = -1;
+    int distance = 1;
+    Window window;
+
+    // Try outward from the reference click, stopping at the first failure on each side.
+    std::optional<int> next(Click const& click, int radius) {
+        while (side <= 1) {
+            int available = side < 0 ? -click.earliest : click.latest;
+            if (distance <= std::min(available, radius)) {
+                return side * distance;
+            }
+            if (distance > radius && available > radius) {
+                if (side < 0) window.earlyCapped = true;
+                else window.lateCapped = true;
+            }
+            advanceSide();
+        }
+        return std::nullopt;
+    }
+
+    void observe(bool survived) {
+        if (!survived) {
+            advanceSide();
+            return;
+        }
+        if (side < 0) window.early = distance;
+        else window.late = distance;
+        ++distance;
+    }
+
+private:
+    void advanceSide() {
+        side += 2;
+        distance = 1;
+    }
+};
+}
