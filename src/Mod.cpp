@@ -180,30 +180,21 @@ struct Session {
     }
 
     void resetGame() {
-        bool practice = mode == Mode::Record;
-        if (practice) {
-            restoreTestFlag();
-        } else if (!testInstalled) {
+        if (!testInstalled) {
             oldTest = owner->m_isTestMode;
             testInstalled = true;
         }
         clearTimeline();
-        if (!practice) owner->m_isTestMode = true;
+        owner->m_isTestMode = true;
         owner->m_replayRandSeed = replay.seed;
         // The vanilla reset reads the replay seed when m_useReplay is set.
         // Restore normal input dispatch before running any simulated ticks.
         owner->m_useReplay = true;
         resetting = true;
-        if (owner->m_isPracticeMode == practice) {
-            owner->resetLevelFromStart();
-        } else {
-            owner->removeAllCheckpoints();
-            owner->togglePracticeMode(practice);
-            if (owner->m_gameState.m_commandIndex != 0) owner->resetLevelFromStart();
-        }
+        owner->resetLevelFromStart();
         resetting = false;
         owner->m_useReplay = false;
-        if (!practice) owner->m_isTestMode = true;
+        owner->m_isTestMode = true;
         owner->m_queuedButtons.clear();
         owner->updateTestModeLabel();
     }
@@ -231,12 +222,26 @@ struct Session {
     }
 
     void startRecording() {
+        if (!owner->m_isPracticeMode) {
+            say("Activa practica con el diamante verde y vuelve a pulsar Grabar practica.");
+            return;
+        }
         replay = {};
-        replay.seed = static_cast<std::uint64_t>(Clock::now().time_since_epoch().count()) | 1ull;
         results.clear();
         waitingRetry = false;
+        restoreTestFlag();
+        clearTimeline();
+        resetting = true;
+        owner->resetLevelFromStart();
+        resetting = false;
+        owner->m_queuedButtons.clear();
+        if (!owner->m_isPracticeMode) {
+            say("El juego salio de practica al reiniciar. Activa practica e intentalo otra vez.");
+            return;
+        }
+        // Use the seed the game picked for this actual practice attempt.
+        replay.seed = owner->m_recordSeed;
         mode = Mode::Record;
-        resetGame();
         say("Grabando en practica...");
     }
 
@@ -250,6 +255,7 @@ struct Session {
         tick = *restored;
         waitingRetry = false;
         auto held = fw::rewindInputs(replay.inputs, tick);
+        if (tick == 0) replay.seed = owner->m_recordSeed;
         if (tick == fw::maxTicks) return;
 
         // Native practice can restore after the player has changed what they
@@ -278,7 +284,7 @@ struct Session {
         std::erase_if(replay.inputs, [this](auto const& input) { return input.tick > tick; });
         replay.endTick = tick;
         replay.completed = complete;
-        if (!fw::validInputs(replay.inputs, replay.endTick)) {
+        if (!replay.seed || !fw::validInputs(replay.inputs, replay.endTick)) {
             conclude("No hay una macro utilizable. Graba al menos un click.", !complete);
             return;
         }
@@ -315,6 +321,24 @@ struct Session {
         return true;
     }
 
+    bool enterNormalMode() {
+        if (owner->m_isPracticeMode) {
+            restoreTestFlag();
+            resetting = true;
+            owner->togglePracticeMode(false);
+            resetting = false;
+        }
+        if (owner->m_isPracticeMode) {
+            say("Sal de practica con el boton de modo normal y vuelve a intentarlo.");
+            return false;
+        }
+        if (owner->m_startPosObject) {
+            say("Selecciona el inicio del nivel antes de medir o reproducir.");
+            return false;
+        }
+        return true;
+    }
+
     void begin(Action action) {
         if (action == Action::Save && mode == Mode::Record && !waitingRetry) {
             saveRecording(false);
@@ -324,15 +348,15 @@ struct Session {
             conclude("Detenido.", active() || testInstalled);
             return;
         }
-        if (owner->m_startPosObject || owner->m_useReplay || owner->m_isIgnoreDamageEnabled) {
-            say("Reinicia desde 0 y desactiva el replay nativo y la invulnerabilidad.");
-            return;
-        }
         if (action == Action::Record) {
             startRecording();
             return;
         }
-        if (!load(action == Action::Analyze)) return;
+        if (owner->m_useReplay || owner->m_ignoreDamage) {
+            say("Desactiva el replay nativo y la invulnerabilidad.");
+            return;
+        }
+        if (!load(action == Action::Analyze) || !enterNormalMode()) return;
 
         trailEnabled = Mod::get()->getSettingValue<bool>("trail");
         referenceImport = false;
@@ -345,10 +369,11 @@ struct Session {
     void beginImport() {
         replay = std::move(*imported);
         imported.reset();
-        if (owner->m_startPosObject || owner->m_useReplay || owner->m_isIgnoreDamageEnabled) {
-            say("Reinicia desde 0 y desactiva el replay nativo y la invulnerabilidad.");
+        if (owner->m_useReplay || owner->m_ignoreDamage) {
+            say("Desactiva el replay nativo y la invulnerabilidad.");
             return;
         }
+        if (!enterNormalMode()) return;
         referenceImport = true;
         referenceNeedsProof = true;
         mode = Mode::Baseline;
@@ -660,9 +685,14 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
             if (static_cast<GJBaseGameLayer*>(s.owner) == this) s.render();
             return;
         }
-        if (s.owner->m_isPracticeMode != (s.mode == Mode::Record)
-            || s.owner->m_isIgnoreDamageEnabled || s.owner->m_startPosObject) {
-            s.conclude("La macro se detuvo al cambiar de modo.", true);
+        if (s.owner->m_isPracticeMode != (s.mode == Mode::Record)) {
+            s.conclude(s.mode == Mode::Record ? "La grabacion se detuvo al salir de practica."
+                : "La reproduccion se detuvo al entrar en practica.", false);
+            s.render();
+            return;
+        }
+        if (s.mode != Mode::Record && s.owner->m_ignoreDamage) {
+            s.conclude("Desactiva la invulnerabilidad para medir o reproducir.", true);
             s.render();
             return;
         }
@@ -700,14 +730,10 @@ class $modify(ShowcasePlayLayer, PlayLayer) {
             PlayLayer::resetLevel();
             return;
         }
-        if (s.mode == Mode::Record && m_isPracticeMode && !m_startPosObject) {
-            m_replayRandSeed = s.replay.seed;
-            // Native checkpoint restoration uses the real held inputs.
-            m_useReplay = !getLastCheckpoint();
+        if (s.mode == Mode::Record && m_isPracticeMode) {
             s.resetting = true;
             PlayLayer::resetLevel();
             s.resetting = false;
-            m_useReplay = false;
             m_queuedButtons.clear();
             s.resumeRecording(m_gameState.m_commandIndex);
             return;
@@ -795,11 +821,17 @@ private:
             exportCsv();
             return;
         }
+        if (action == Action::Record && (m_play->m_startPosObject || m_play->m_useReplay)) {
+            alert("Abre el nivel desde 0 y desactiva el replay nativo antes de grabar.");
+            return;
+        }
+        bool enterPractice = action == Action::Record && !m_play->m_isPracticeMode;
         session.attach(m_play);
         session.request = action;
         Ref<PauseLayer> pause = m_pause;
         onClose(nullptr);
-        pause->onResume(nullptr);
+        if (enterPractice) pause->onPracticeMode(nullptr);
+        else pause->onResume(nullptr);
     }
 
     void importMacro() {
