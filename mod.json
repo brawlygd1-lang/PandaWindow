@@ -6,9 +6,12 @@
   },
   "id": "lukas.frame-window-showcase",
   "name": "Frame Window Showcase",
-  "version": "v1.1.1",
+  "version": "v1.2.0",
   "developer": "Lukas",
   "description": "Record a classic level in Practice, then measure and show click windows in one continuous replay.",
+  "resources": {
+    "files": ["resources/frame-window.wav"]
+  },
   "settings": {
     "radius": {
       "type": "int",
@@ -45,6 +48,26 @@
       "default": 0,
       "min": 0,
       "max": 20000
+    },
+    "quick-measure": {
+      "type": "bool",
+      "name": "Medicion rapida",
+      "description": "Termina cada prueba cuando confirma 11 ticks validos. Desactiva para medir todo el radio.",
+      "default": true
+    },
+    "scan-budget": {
+      "type": "int",
+      "name": "Tiempo de medicion por cuadro (ms)",
+      "description": "Menos tiempo reduce la carga de cada cuadro. Mas tiempo acelera la medicion.",
+      "default": 3,
+      "min": 1,
+      "max": 8
+    },
+    "window-sound": {
+      "type": "bool",
+      "name": "Sonido de frame window",
+      "description": "Reproduce un click sonoro al mostrar una ventana medida en Showcase.",
+      "default": true
     },
     "trail": {
       "type": "bool",

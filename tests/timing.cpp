@@ -59,4 +59,34 @@ int main() {
     assert(retried.size() == 3 && !held[0] && held[3]);
     held = rewindInputs(retried, *checkpointTick(0, 7));
     assert(retried.empty() && !held[0] && !held[3]);
+
+    auto released = macro;
+    releaseAtCheckpoint(released, 6);
+    assert(released.size() == 4 && released[2].tick == 7 && !released[2].down);
+    assert(released[3].tick == 7 && !released[3].down && !released[3].playerOne);
+    releaseAtCheckpoint(released, 6);
+    assert(released.size() == 4);
+    releaseAtCheckpoint(released, 0);
+    assert(released.empty());
+
+    Click wide{0, std::nullopt, -18, 18};
+    Search quick;
+    for (int i = 1; i <= 10; ++i) {
+        assert(quick.next(wide, 12, true) == -i);
+        quick.observe(true);
+    }
+    assert(!quick.next(wide, 12, true));
+    assert(quick.window.width() == 11 && quick.window.capped());
+
+    Search exactlyEleven;
+    Click limited{0, std::nullopt, -10, 0};
+    for (int i = 1; i <= 10; ++i) {
+        assert(exactlyEleven.next(limited, 12, true) == -i);
+        exactlyEleven.observe(true);
+    }
+    assert(!exactlyEleven.next(limited, 12, true));
+    assert(exactlyEleven.window.width() == 11 && !exactlyEleven.window.capped());
+    assert(batchUntil(56, 60, 4) == 4);
+    assert(batchUntil(58, 60, 4) == 2);
+    assert(batchUntil(60, 60, 4) == 1);
 }

@@ -43,7 +43,8 @@ fw::Options settings() {
         static_cast<int>(mod->getSettingValue<int64_t>("lookahead")),
         mod->getSettingValue<bool>("move-release"),
         static_cast<int>(mod->getSettingValue<int64_t>("first-click")),
-        static_cast<int>(mod->getSettingValue<int64_t>("last-click"))
+        static_cast<int>(mod->getSettingValue<int64_t>("last-click")),
+        mod->getSettingValue<bool>("quick-measure")
     };
 }
 
@@ -102,7 +103,11 @@ struct Session {
     int trialStop = 0;
     int trialChange = 0;
     int trialPress = 0;
+    int scanBudgetMs = 3;
+    int dirtyResults = 0;
     double accumulator = 0;
+    Clock::time_point progressSavedAt{};
+    Clock::time_point lastStatusUpdate{};
     bool testInstalled = false;
     bool oldTest = false;
     bool resetting = false;
@@ -114,18 +119,28 @@ struct Session {
     bool referenceNeedsProof = false;
     bool finishByCompletion = false;
     bool trailEnabled = true;
+    bool singleStepTrials = false;
+    bool batchedThisTrial = false;
+    bool hasMeasurements = false;
+    std::string windowSound;
 
     CCNode* hud = nullptr;
+    CCLayerColor* scanBackdrop = nullptr;
+    CCLayerColor* statusBackdrop = nullptr;
     CCLabelBMFont* status = nullptr;
     CCDrawNode* draw = nullptr;
     std::array<CCLabelBMFont*, 8> counts{};
     std::array<CCLabelBMFont*, 32> markerText{};
     std::array<int, 8> totals{};
+    std::array<int, 8> renderedTotals{};
     std::deque<TrailPoint> trail;
     std::deque<Marker> markers;
     std::string message;
+    std::string renderedStatus;
 
     bool active() const { return mode != Mode::Idle; }
+
+    bool scanning() const { return mode == Mode::Baseline || mode == Mode::Trial; }
 
     bool busy() const { return active() || request.has_value() || imported.has_value(); }
 
@@ -138,6 +153,7 @@ struct Session {
 
     void say(std::string text) {
         message = std::move(text);
+        lastStatusUpdate = {};
         log::info("{}", message);
     }
 
@@ -148,6 +164,10 @@ struct Session {
         owner->addChild(hud, 101);
         draw = CCDrawNode::create();
         hud->addChild(draw);
+        scanBackdrop = CCLayerColor::create({4, 7, 13, 160});
+        hud->addChild(scanBackdrop, 2);
+        statusBackdrop = CCLayerColor::create({8, 12, 20, 222});
+        hud->addChild(statusBackdrop, 3);
         auto size = CCDirector::sharedDirector()->getWinSize();
         auto label = [this](CCPoint pos, float scale) {
             auto* node = CCLabelBMFont::create("", "bigFont.fnt");
@@ -157,12 +177,15 @@ struct Session {
             hud->addChild(node, 1);
             return node;
         };
-        status = label({8.f, 13.f}, 0.33f);
+        status = label({size.width * 0.5f, 34.f}, 0.37f);
+        status->setAnchorPoint({0.5f, 0.5f});
+        status->setZOrder(4);
         for (std::size_t i = 0; i < counts.size(); ++i) {
             counts[i] = label({8.f, size.height - 14.f - 14.f * static_cast<float>(7 - i)}, 0.39f);
             counts[i]->setColor(colors[i]);
         }
         for (auto*& node : markerText) node = label({}, 0.31f);
+        renderedTotals.fill(-1);
     }
 
     void clearTimeline() {
@@ -174,6 +197,7 @@ struct Session {
         displayClick = 0;
         clockMismatch = false;
         pendingInputs.clear();
+        batchedThisTrial = false;
         totals.fill(0);
         trail.clear();
         markers.clear();
@@ -214,11 +238,26 @@ struct Session {
     }
 
     void conclude(std::string text, bool reset) {
+        if (!flushResults()) text = "No se pudieron guardar todas las ventanas medidas.";
         mode = Mode::Idle;
         waitingRetry = false;
         pendingInputs.clear();
         say(std::move(text));
         if (reset) restartPending = true;
+    }
+
+    bool flushResults() {
+        if (!dirtyResults) return true;
+        progressSavedAt = Clock::now();
+        if (!fw::saveResults(key, replayKey, options, results)) return false;
+        dirtyResults = 0;
+        return true;
+    }
+
+    void detach() {
+        if (!flushResults()) log::warn("No se pudieron guardar las ventanas medidas.");
+        restoreTestFlag();
+        *this = Session{};
     }
 
     void startRecording() {
@@ -254,23 +293,18 @@ struct Session {
         clearTimeline();
         tick = *restored;
         waitingRetry = false;
-        auto held = fw::rewindInputs(replay.inputs, tick);
         if (tick == 0) replay.seed = owner->m_recordSeed;
-        if (tick == fw::maxTicks) return;
-
-        // Native practice can restore after the player has changed what they
-        // are holding. Write the button transitions into the continuous run.
-        bool twoPlayers = owner->m_levelSettings && owner->m_levelSettings->m_twoPlayerMode;
-        for (int player = 0; player < (twoPlayers ? 2 : 1); ++player) {
-            auto* object = player == 0 ? owner->m_player1 : owner->m_player2;
-            if (!object) continue;
-            for (int button = 1; button <= 3; ++button) {
-                auto live = object->m_holdingButtons.find(button);
-                bool down = live != object->m_holdingButtons.end() && live->second;
-                fw::Input transition{tick + 1, button, player == 0, down};
-                if (held[fw::channel(transition)] != down) replay.inputs.push_back(transition);
-            }
+        fw::releaseAtCheckpoint(replay.inputs, tick);
+        if (owner->m_player1) owner->m_player1->releaseAllButtons();
+        if (owner->m_player2) owner->m_player2->releaseAllButtons();
+        if (auto* ui = owner->m_uiLayer) {
+            ui->m_p1TouchId = -1;
+            ui->m_p2TouchId = -1;
+            ui->m_p1Jumping = false;
+            ui->m_p2Jumping = false;
+            ui->resetUINodeState();
         }
+        say(tick > 0 ? "Grabacion retomada desde el checkpoint." : "Grabacion reiniciada desde el 0%.");
     }
 
     void captureProof() {
@@ -314,9 +348,6 @@ struct Session {
                 say("El rango de clicks no existe en esta macro.");
                 return false;
             }
-        } else if (std::none_of(results.begin(), results.end(), [](auto const& window) { return window.has_value(); })) {
-            say("Mide la macro con los ajustes actuales antes del showcase.");
-            return false;
         }
         return true;
     }
@@ -359,11 +390,22 @@ struct Session {
         if (!load(action == Action::Analyze) || !enterNormalMode()) return;
 
         trailEnabled = Mod::get()->getSettingValue<bool>("trail");
+        hasMeasurements = std::any_of(results.begin(), results.end(), [](auto const& window) {
+            return window.has_value();
+        });
+        windowSound.clear();
+        if (hasMeasurements && Mod::get()->getSettingValue<bool>("window-sound")) {
+            windowSound = (Mod::get()->getResourcesDir() / "frame-window.wav").string();
+        }
+        scanBudgetMs = static_cast<int>(Mod::get()->getSettingValue<int64_t>("scan-budget"));
+        singleStepTrials = false;
+        progressSavedAt = Clock::now();
         referenceImport = false;
         referenceNeedsProof = replay.proof.empty();
         mode = action == Action::Analyze ? Mode::Baseline : Mode::Showcase;
         resetGame();
-        say(mode == Mode::Baseline ? "Verificando la macro original..." : "SHOWCASE | 240 TPS");
+        say(mode == Mode::Baseline ? "Verificando la macro original..."
+            : hasMeasurements ? "SHOWCASE | 240 TPS" : "Vista previa en modo normal");
     }
 
     void beginImport() {
@@ -376,6 +418,7 @@ struct Session {
         if (!enterNormalMode()) return;
         referenceImport = true;
         referenceNeedsProof = true;
+        scanBudgetMs = static_cast<int>(Mod::get()->getSettingValue<int64_t>("scan-budget"));
         mode = Mode::Baseline;
         resetGame();
         say("Verificando la macro importada...");
@@ -385,7 +428,7 @@ struct Session {
         while (currentClick < scanEnd) {
             if (!results[currentClick]) {
                 auto const& click = clicks[currentClick];
-                if (auto next = search.next(click, options.radius)) {
+                if (auto next = search.next(click, options.radius, options.quick)) {
                     trialOffset = *next;
                     int originalPress = replay.inputs[click.press].tick;
                     trialPress = originalPress + trialOffset;
@@ -399,9 +442,9 @@ struct Session {
                     return;
                 }
                 results[currentClick] = search.window;
-                if (!fw::saveResults(key, replayKey, options, results)) {
-                    conclude("Error al guardar las mediciones.", true);
-                    return;
+                ++dirtyResults;
+                if (dirtyResults % 8 == 0 || Clock::now() - progressSavedAt >= std::chrono::seconds(2)) {
+                    flushResults();
                 }
             }
             ++currentClick;
@@ -465,10 +508,26 @@ struct Session {
         if (!player) return;
         markers.push_back({tick, player->getPosition(), *result});
         ++totals[fw::bucket(result->width())];
+        if (!windowSound.empty()) FMODAudioEngine::sharedEngine()->playEffect(windowSound);
+    }
+
+    int trialBatch() const {
+        if (mode != Mode::Trial || singleStepTrials || tick >= trialChange - 1) return 1;
+        int boundary = trialChange - 1;
+        if (proofIndex < replay.proof.size()) boundary = std::min(boundary, replay.proof[proofIndex].tick);
+        return fw::batchUntil(tick, boundary, 4);
+    }
+
+    bool restartTrialSingleStep() {
+        if (mode != Mode::Trial || !batchedThisTrial) return false;
+        singleStepTrials = true;
+        restartPending = true;
+        return true;
     }
 
     void afterStep() {
         if (clockMismatch) {
+            if (restartTrialSingleStep()) return;
             conclude("Reloj incompatible. Desactiva CBF y otros mods de fisica.", true);
             return;
         }
@@ -477,6 +536,7 @@ struct Session {
         bool completed = owner->m_levelEndAnimationStarted || owner->m_hasCompletedLevel;
         if (mode == Mode::Record) {
             if (died) {
+                pendingInputs.clear();
                 waitingRetry = true;
                 say("Volviendo al checkpoint...");
             } else if (tick > fw::maxTicks || replay.inputs.size() > fw::maxInputs) {
@@ -491,6 +551,7 @@ struct Session {
         if ((mode == Mode::Baseline && !referenceNeedsProof) || mode == Mode::Showcase || unmodifiedPrefix) {
             while (!died && proofIndex < replay.proof.size() && replay.proof[proofIndex].tick <= tick) {
                 if (!matches(replay.proof[proofIndex++], sample(owner, tick))) {
+                    if (restartTrialSingleStep()) return;
                     conclude("La trayectoria no coincide con la macro guardada.", true);
                     return;
                 }
@@ -500,6 +561,7 @@ struct Session {
             verifyBaseline(died, completed);
         } else if (mode == Mode::Trial) {
             if ((died || completed) && unmodifiedPrefix) {
+                if (restartTrialSingleStep()) return;
                 conclude("La prueba se desincronizo antes del click modificado.", true);
                 return;
             }
@@ -509,20 +571,23 @@ struct Session {
                 restartPending = true;
             }
         } else if (mode == Mode::Showcase) {
-            if (died || (completed && (!replay.completed || tick != replay.endTick))
-                || (tick >= replay.endTick && replay.completed && !completed)) {
-                conclude("El showcase se desincronizo.", true);
+            bool strict = !referenceNeedsProof;
+            int endLimit = replay.endTick;
+            if (!strict && replay.completed) endLimit = std::min(fw::maxTicks, endLimit + 2 * fw::ticksPerSecond);
+            if (died || (strict && completed && (!replay.completed || tick != replay.endTick))
+                || (tick >= endLimit && replay.completed && !completed)) {
+                conclude(fmt::format("La reproduccion fallo en el tick {}.", tick), true);
                 return;
             }
             while (displayClick < clicks.size() && replay.inputs[clicks[displayClick].press].tick <= tick) {
                 showClick(clicks[displayClick], results[displayClick]);
                 ++displayClick;
             }
-            if (trailEnabled && tick % 3 == 0 && (trail.empty() || trail.back().tick < tick)) {
+            if (hasMeasurements && trailEnabled && tick % 3 == 0 && (trail.empty() || trail.back().tick < tick)) {
                 trail.push_back({tick, owner->m_player1->getPosition()});
             }
-            if (completed || tick >= replay.endTick) {
-                conclude("SHOWCASE | Fin de la macro", false);
+            if (completed || tick >= endLimit) {
+                conclude(hasMeasurements ? "SHOWCASE | Fin de la macro" : "Vista previa terminada. Pausa para medir.", false);
                 if (!completed) owner->pauseGame(false);
             }
         }
@@ -530,19 +595,46 @@ struct Session {
 
     void render() {
         createHud();
-        std::string text = message;
-        if (mode == Mode::Record && !waitingRetry) {
-            text = fmt::format("REC PRACTICA | {} inputs | {:.1f}s", replay.inputs.size(), tick * stepTime);
+        auto now = Clock::now();
+        auto size = CCDirector::sharedDirector()->getWinSize();
+        scanBackdrop->setVisible(scanning());
+        if (now - lastStatusUpdate >= std::chrono::milliseconds(66)) {
+            lastStatusUpdate = now;
+            std::string text = message;
+            if (mode == Mode::Record && !waitingRetry) {
+                text = fmt::format("REC PRACTICA  |  {} inputs  |  {:.1f} s", replay.inputs.size(), tick * stepTime);
+            } else if (mode == Mode::Baseline) {
+                text = fmt::format("Verificando en normal  |  {:.1f} s  |  Pausa para detener", tick * stepTime);
+            } else if (mode == Mode::Trial) {
+                text = fmt::format("Midiendo {}/{}  |  {:+} ticks  |  Pausa para detener", currentClick + 1, scanEnd, trialOffset);
+            } else if (mode == Mode::Showcase && hasMeasurements) {
+                text.clear();
+            }
+            if (text != renderedStatus) {
+                renderedStatus = std::move(text);
+                status->setString(renderedStatus.c_str());
+            }
+            float y = scanning() ? size.height * 0.48f : 34.f;
+            float width = status->getContentSize().width;
+            float scale = std::min(0.37f, (size.width - 34.f) / std::max(1.f, width));
+            status->setScale(scale);
+            status->setPosition({size.width * 0.5f, y});
+            float panelWidth = width * scale + 20.f;
+            statusBackdrop->setContentSize({panelWidth, 19.f});
+            statusBackdrop->setPosition({(size.width - panelWidth) * 0.5f, y - 9.5f});
+            status->setVisible(!renderedStatus.empty());
+            statusBackdrop->setVisible(!renderedStatus.empty());
         }
-        if (mode == Mode::Baseline) text = fmt::format("Verificando en normal | {:.1f}s", tick * stepTime);
-        if (mode == Mode::Trial) text = fmt::format("Midiendo click {}/{} | {:+} ticks", currentClick + 1, scanEnd, trialOffset);
-        status->setString(text.c_str());
 
-        bool visible = mode == Mode::Showcase || (mode == Mode::Idle && message.starts_with("SHOWCASE"));
+        bool visible = hasMeasurements && (mode == Mode::Showcase
+            || (mode == Mode::Idle && message.starts_with("SHOWCASE")));
         draw->clear();
         for (std::size_t i = 0; i < counts.size(); ++i) {
             counts[i]->setVisible(visible);
-            if (visible) counts[i]->setString(fmt::format("{}   {}", bands[i], totals[i]).c_str());
+            if (visible && renderedTotals[i] != totals[i]) {
+                counts[i]->setString(fmt::format("{}   {}", bands[i], totals[i]).c_str());
+                renderedTotals[i] = totals[i];
+            }
         }
         for (auto* node : markerText) node->setVisible(false);
         if (!visible || !owner->m_player1) return;
@@ -562,7 +654,6 @@ struct Session {
                 draw->drawSegment(a, b, 0.7f, {1.f, 1.f, 1.f, alpha});
             }
         }
-        auto size = CCDirector::sharedDirector()->getWinSize();
         std::size_t markerIndex = 0;
         for (auto it = markers.rbegin(); it != markers.rend() && markerIndex < markerText.size(); ++it) {
             auto pt = screen(it->position);
@@ -614,18 +705,19 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool playerOne) {
         auto& s = session;
         if (static_cast<GJBaseGameLayer*>(s.owner) != this || !s.active() || s.resetting
-            || s.forwarding || s.waitingRetry || button < 1 || button > 3) {
+            || s.forwarding || button < 1 || button > 3) {
             GJBaseGameLayer::handleButton(down, button, playerOne);
             return;
         }
-        if (s.mode == Mode::Record) {
+        if (s.mode == Mode::Record && !s.waitingRetry && !m_playerDied) {
             s.pendingInputs.push_back({0, button, playerOne, down});
         }
     }
 
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         auto& s = session;
-        if (static_cast<GJBaseGameLayer*>(s.owner) != this || !s.active() || s.waitingRetry || s.resetting || dt <= 0.f) {
+        if (static_cast<GJBaseGameLayer*>(s.owner) != this || !s.active() || s.waitingRetry
+            || s.resetting || m_playerDied || m_levelEndAnimationStarted || dt <= 0.f) {
             GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
             return;
         }
@@ -697,9 +789,19 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
             return;
         }
 
-        bool fast = s.mode == Mode::Baseline || s.mode == Mode::Trial;
+        if (s.mode == Mode::Record) {
+            // Let the engine handle its usual rendering and physics cadence.
+            GJBaseGameLayer::update(dt);
+            if (static_cast<GJBaseGameLayer*>(s.owner) == this) {
+                if (s.mode == Mode::Record) s.afterStep();
+                s.render();
+            }
+            return;
+        }
+
+        bool fast = s.scanning();
         if (!fast) s.accumulator += std::clamp(static_cast<double>(dt), 0.0, 0.1);
-        auto deadline = Clock::now() + std::chrono::milliseconds(8);
+        auto deadline = Clock::now() + std::chrono::milliseconds(s.scanBudgetMs);
         auto initialMode = s.mode;
         for (int i = 0; i < (fast ? 384 : 24); ++i) {
             if (fast && i > 0 && Clock::now() >= deadline) break;
@@ -708,14 +810,16 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
                 s.accumulator = std::max(0.0, s.accumulator - stepTime);
             }
             auto previousTick = s.tick;
-            GJBaseGameLayer::update(static_cast<float>(stepTime));
+            int steps = fast ? s.trialBatch() : 1;
+            s.batchedThisTrial |= steps > 1;
+            GJBaseGameLayer::update(static_cast<float>(stepTime * steps));
             if (static_cast<GJBaseGameLayer*>(s.owner) != this) return;
             s.stepsWithoutTick = s.tick == previousTick ? s.stepsWithoutTick + 1 : 0;
             if (s.stepsWithoutTick >= 2 * fw::ticksPerSecond) {
                 s.conclude("El nivel dejo de avanzar durante la macro.", true);
                 break;
             }
-            s.clockMismatch = s.clockMismatch || s.tick > previousTick + 1;
+            s.clockMismatch = s.clockMismatch || s.tick > previousTick + steps;
             s.afterStep();
             if (s.mode != initialMode || s.restartPending || s.waitingRetry || s.owner->m_isPaused) break;
         }
@@ -750,11 +854,14 @@ class $modify(ShowcasePlayLayer, PlayLayer) {
     }
 
     void onExit() {
-        if (session.owner == this) {
-            session.restoreTestFlag();
-            session = Session{};
-        }
+        // PlayLayer invokes onExit when it opens the pause overlay too.
+        if (session.owner == this && !m_isPaused) session.detach();
         PlayLayer::onExit();
+    }
+
+    void onQuit() {
+        if (session.owner == this) session.detach();
+        PlayLayer::onQuit();
     }
 };
 

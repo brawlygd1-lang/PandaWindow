@@ -34,6 +34,7 @@ struct Options {
     bool moveRelease;
     int first;
     int last;
+    bool quick;
 };
 
 using Results = std::vector<std::optional<Window>>;
@@ -152,8 +153,10 @@ inline Results readResults(std::uint64_t key, std::uint64_t replayKey, Options c
     int radius = 0, lookahead = 0;
     bool moveRelease = false;
     if (!(in >> version >> storedKey >> radius >> lookahead >> moveRelease)
-        || version != "FWW1" || storedKey != replayKey || radius != options.radius
+        || (version != "FWW1" && version != "FWW2") || storedKey != replayKey || radius != options.radius
         || lookahead != options.lookahead || moveRelease != options.moveRelease) return results;
+    bool quick = false;
+    if (version == "FWW2" && (!(in >> quick) || (quick && !options.quick))) return results;
 
     std::size_t index;
     Window window;
@@ -167,7 +170,8 @@ inline Results readResults(std::uint64_t key, std::uint64_t replayKey, Options c
 
 inline bool saveResults(std::uint64_t key, std::uint64_t replayKey, Options const& options, Results const& results) {
     std::ostringstream out;
-    out << "FWW1 " << replayKey << ' ' << options.radius << ' ' << options.lookahead << ' ' << options.moveRelease << '\n';
+    out << "FWW2 " << replayKey << ' ' << options.radius << ' ' << options.lookahead << ' '
+        << options.moveRelease << ' ' << options.quick << '\n';
     for (std::size_t i = 0; i < results.size(); ++i) {
         if (!results[i]) continue;
         auto const& window = *results[i];

@@ -58,6 +58,20 @@ inline std::array<bool, 6> rewindInputs(std::vector<Input>& inputs, int tick) {
     return held;
 }
 
+inline void releaseAtCheckpoint(std::vector<Input>& inputs, int tick) {
+    auto held = rewindInputs(inputs, tick);
+    if (tick >= maxTicks) return;
+    for (int channelIndex = 0; channelIndex < 6; ++channelIndex) {
+        if (held[channelIndex]) {
+            inputs.push_back({tick + 1, channelIndex % 3 + 1, channelIndex < 3, false});
+        }
+    }
+}
+
+inline int batchUntil(int tick, int boundary, int limit) {
+    return std::clamp(boundary - tick, 1, limit);
+}
+
 inline bool validInputs(std::vector<Input> const& inputs, int endTick) {
     if (inputs.empty() || inputs.size() > maxInputs || endTick < 1 || endTick > maxTicks) {
         return false;
@@ -144,7 +158,12 @@ struct Search {
     Window window;
 
     // Try outward from the reference click, stopping at the first failure on each side.
-    std::optional<int> next(Click const& click, int radius) {
+    std::optional<int> next(Click const& click, int radius, bool quick = false) {
+        if (quick && side <= 1 && window.width() >= 11) {
+            if (side < 0) window.earlyCapped |= window.early < -click.earliest;
+            window.lateCapped |= window.late < click.latest;
+            side = 3;
+        }
         while (side <= 1) {
             int available = side < 0 ? -click.earliest : click.latest;
             if (distance <= std::min(available, radius)) {
