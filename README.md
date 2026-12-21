@@ -1,6 +1,6 @@
 # Frame Window Showcase
 
-Mod de **Geode 6.1.0** para **Geometry Dash 2.2091**. Graba una repetición de una copia local de un nivel clásico, prueba los márgenes de sus pulsaciones y reproduce la ruta con círculos numerados, estela y un contador por rangos.
+Mod de **Geode 6.1.0** para **Geometry Dash 2.2091**. Graba niveles clásicos en práctica, prueba los márgenes de sus pulsaciones y reproduce la ruta en modo normal con círculos numerados, estela y un contador por rangos.
 
 ## Compilar desde GitHub
 
@@ -13,13 +13,13 @@ Los jobs usan el SDK declarado en `mod.json` y una revisión fija de los binding
 
 ## Grabar y mostrar
 
-1. Abre una copia en **Mis niveles**. En la pantalla de esa copia, usa el botón de jugar. El mod trabaja en el juego de una copia local clásica.
-2. Pausa y abre **Frame Windows → Grabar**. El nivel reinicia y recoge pulsaciones y soltadas. Si mueres, graba el siguiente intento. Llegar al final guarda la macro automáticamente. Para probar una sección, usa **Pausa → Frame Windows → Guardar tramo**.
-3. Si ya tienes una macro del mismo nivel, puedes usar **Importar** con un archivo GDR en JSON (`.gdr.json` o `.gdr` con contenido JSON). El mod la reproduce hasta el final para comprobarla antes de guardarla. Usa la misma versión de la copia y sus objetos. Los formatos binarios y las correcciones de posición específicas de otros bots quedan fuera de este importador.
-4. Abre **Frame Windows → Medir**. La prueba valida la repetición original antes de mover inputs. **Detener** conserva las mediciones ya terminadas. Para niveles largos, usa los ajustes **Medir desde el click** y **Medir hasta el click** para medir por partes. Mantén el mismo radio, horizonte y ajuste de soltada entre lotes.
-5. Elige **Showcase** para repetir la macro con los círculos y el contador. En tu Samsung, inicia el grabador de pantalla antes de abrir **Showcase** para obtener el video con el HUD. **Exportar CSV** guarda los resultados en una tabla.
+1. Juega un nivel clásico oficial, online o local desde el inicio. El botón **Frame Windows** está en la esquina inferior derecha de la pausa.
+2. Elige **Grabar practica**. Esto activa práctica y empieza a registrar desde el 0 %. Al reaparecer, la macro conserva los inputs hasta el checkpoint y reemplaza los del tramo fallido con los de tu siguiente intento. Llegar al final guarda la macro automáticamente. Para guardar antes, usa **Pausa → Frame Windows → Guardar tramo**.
+3. Si ya tienes una macro del mismo nivel, puedes usar **Importar** con un archivo GDR en JSON (`.gdr.json` o `.gdr` con contenido JSON). El mod comprueba que llega al final antes de guardarla. Usa la misma versión del nivel y sus objetos. Los formatos binarios y las correcciones de posición específicas de otros bots quedan fuera de este importador.
+4. Abre **Frame Windows → Medir**. El mod sale de práctica, reproduce la macro desde el inicio y comprueba que la ruta funciona en modo normal antes de mover los inputs. Si la ruta falla, muestra el tick de la muerte. **Detener** conserva las mediciones ya terminadas. Para niveles largos, usa **Medir desde el click** y **Medir hasta el click** y mantén el mismo radio, horizonte y ajuste de soltada entre lotes.
+5. Elige **Showcase** para reproducir la macro seguida desde el 0 %, con los círculos y el contador. La reproducción automática usa las reglas de modo normal y el juego la marca como prueba. En tu Samsung, inicia el grabador de pantalla antes de abrir **Showcase** para obtener el video con el HUD. **Exportar CSV** guarda los resultados en una tabla.
 
-Cada copia se identifica por sus datos de nivel. Guardar otra grabación o importar una macro válida reemplaza la macro de esa copia. Los resultados anteriores se asocian a la grabación y ajustes con los que se midieron.
+Cada nivel se identifica por sus datos. Guardar otra grabación o importar una macro válida reemplaza la macro de ese nivel. Los resultados se asocian a la grabación y ajustes con los que se midieron.
 
 ## Cómo leer una medición
 
@@ -28,11 +28,11 @@ Cada copia se identifica por sus datos de nivel. Guardar otra grabación o impor
 - Un **+** significa que el radio configurado dejó al menos un extremo sin comprobar. Por ejemplo, **25+** indica un mínimo de 25 ticks consecutivos válidos.
 - Por defecto, el mod prueba hasta **180 ticks (0,75 s)** tras el click. Con **Horizonte = 0**, prueba hasta el final de la macro. La prueba hasta el final puede tardar bastante. El detector cuenta la ventana continua alrededor del click grabado.
 - El ajuste **Mantener duracion de la pulsacion** mueve juntos el click y su soltada. Con el ajuste apagado, la soltada conserva su tick. La elección cambia qué estás midiendo, especialmente en nave y wave.
-- Para un replay reproducible, usa la misma copia y desactiva mods que alteren la física o el despacho de inputs, como CBF, el speedhack y noclip. El mod usa las colisiones de GD y detiene el análisis si detecta que la referencia pierde sincronía.
+- Para un replay reproducible, usa la misma versión del nivel y desactiva mods que alteren la física o el despacho de inputs, como CBF, el speedhack y noclip. El mod usa las colisiones de GD y detiene el análisis si detecta que la referencia pierde sincronía.
 
 ## Prueba rápida
 
-En un nivel clásico corto, graba un salto, guarda el tramo y ejecuta **Medir**. En **Showcase** debe aparecer el círculo sobre el punto de la pulsación y aumentar una categoría del contador. Abre el CSV y comprueba que `width_ticks` equivale a `early_ticks + 1 + late_ticks`.
+En un nivel clásico corto, empieza a grabar, coloca un checkpoint y continúa hasta morir. Tras volver al checkpoint, supera el tramo y guarda. Ejecuta **Medir** y luego **Showcase**. La reproducción debe seguir desde el inicio y mostrar los clicks de la ruta exitosa. Abre el CSV y comprueba que `width_ticks` equivale a `early_ticks + 1 + late_ticks`.
 
 El test de cálculo de márgenes se ejecuta automáticamente en GitHub Actions. También se puede correr con un compilador C++23.
 

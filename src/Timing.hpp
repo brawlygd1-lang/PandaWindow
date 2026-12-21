@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -37,6 +38,24 @@ struct Window {
 
 inline int channel(Input const& input) {
     return (input.playerOne ? 0 : 3) + input.button - 1;
+}
+
+inline std::optional<int> checkpointTick(unsigned int commandIndex, int recordedTick) {
+    // GD advances the command index by two per full physics step.
+    if (recordedTick < 0 || commandIndex % 2 != 0 || commandIndex / 2 > static_cast<unsigned int>(recordedTick)) {
+        return std::nullopt;
+    }
+    return static_cast<int>(commandIndex / 2);
+}
+
+inline std::array<bool, 6> rewindInputs(std::vector<Input>& inputs, int tick) {
+    auto end = std::upper_bound(inputs.begin(), inputs.end(), tick,
+        [](int value, Input const& input) { return value < input.tick; });
+    inputs.erase(end, inputs.end());
+
+    std::array<bool, 6> held{};
+    for (auto const& input : inputs) held[channel(input)] = input.down;
+    return held;
 }
 
 inline bool validInputs(std::vector<Input> const& inputs, int endTick) {

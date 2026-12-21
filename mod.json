@@ -6,9 +6,9 @@
   },
   "id": "lukas.frame-window-showcase",
   "name": "Frame Window Showcase",
-  "version": "v1.0.0",
+  "version": "v1.1.0",
   "developer": "Lukas",
-  "description": "Record a local replay, test jump timings, and show the measured windows in-game.",
+  "description": "Record a classic level in Practice, then measure and show click windows in one continuous replay.",
   "settings": {
     "radius": {
       "type": "int",

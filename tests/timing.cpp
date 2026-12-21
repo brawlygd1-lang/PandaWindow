@@ -43,4 +43,20 @@ int main() {
     assert(fixed.size() == 1 && fixed[0].earliest == 0 && fixed[0].latest == 0);
     assert(!validInputs({{3, 1, true, true}, {2, 1, true, false}}, 3));
     assert(bucket(1) == 0 && bucket(6) == 4 && bucket(10) == 6 && bucket(11) == 7);
+
+    // Respawning preserves the input at the checkpoint and drops the failed suffix.
+    assert(checkpointTick(14, 19) == 7);
+    assert(checkpointTick(0, 19) == 0);
+    assert(!checkpointTick(13, 19));
+    assert(!checkpointTick(40, 19));
+    auto retried = macro;
+    auto held = rewindInputs(retried, *checkpointTick(14, 19));
+    assert(retried.size() == 3 && retried.back().tick == 7);
+    assert(!held[0] && held[3]);
+    retried.push_back({8, 1, true, true});
+    retried.push_back({9, 1, false, false});
+    held = rewindInputs(retried, *checkpointTick(14, 19));
+    assert(retried.size() == 3 && !held[0] && held[3]);
+    held = rewindInputs(retried, *checkpointTick(0, 7));
+    assert(retried.empty() && !held[0] && !held[3]);
 }

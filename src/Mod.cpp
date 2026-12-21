@@ -48,8 +48,7 @@ fw::Options settings() {
 }
 
 bool allowed(PlayLayer* play) {
-    return play && play->m_level && play->m_level->m_levelType == GJLevelType::Editor
-        && !play->m_isPlatformer;
+    return play && play->m_level && !play->m_isPlatformer;
 }
 
 void alert(std::string const& message) {
@@ -58,6 +57,7 @@ void alert(std::string const& message) {
 
 std::uint64_t levelKey(PlayLayer* play) {
     auto const& data = play->m_level->m_levelString;
+    if (data.empty()) return fw::fingerprint(play->m_level->m_levelName);
     return fw::fingerprint(std::string_view(data.data(), data.size()));
 }
 
@@ -111,6 +111,7 @@ struct Session {
     bool waitingRetry = false;
     bool clockMismatch = false;
     bool referenceImport = false;
+    bool referenceNeedsProof = false;
     bool finishByCompletion = false;
     bool trailEnabled = true;
 
@@ -179,21 +180,30 @@ struct Session {
     }
 
     void resetGame() {
-        if (!testInstalled) {
+        bool practice = mode == Mode::Record;
+        if (practice) {
+            restoreTestFlag();
+        } else if (!testInstalled) {
             oldTest = owner->m_isTestMode;
             testInstalled = true;
         }
         clearTimeline();
-        owner->m_isTestMode = true;
+        if (!practice) owner->m_isTestMode = true;
         owner->m_replayRandSeed = replay.seed;
         // The vanilla reset reads the replay seed when m_useReplay is set.
         // Restore normal input dispatch before running any simulated ticks.
         owner->m_useReplay = true;
         resetting = true;
-        owner->resetLevelFromStart();
+        if (owner->m_isPracticeMode == practice) {
+            owner->resetLevelFromStart();
+        } else {
+            owner->removeAllCheckpoints();
+            owner->togglePracticeMode(practice);
+            if (owner->m_gameState.m_commandIndex != 0) owner->resetLevelFromStart();
+        }
         resetting = false;
         owner->m_useReplay = false;
-        owner->m_isTestMode = true;
+        if (!practice) owner->m_isTestMode = true;
         owner->m_queuedButtons.clear();
         owner->updateTestModeLabel();
     }
@@ -227,7 +237,34 @@ struct Session {
         waitingRetry = false;
         mode = Mode::Record;
         resetGame();
-        say("Grabando macro...");
+        say("Grabando en practica...");
+    }
+
+    void resumeRecording(unsigned int commandIndex) {
+        auto restored = fw::checkpointTick(commandIndex, tick);
+        if (!restored) {
+            conclude("El reloj del checkpoint es incompatible con la grabacion.", true);
+            return;
+        }
+        clearTimeline();
+        tick = *restored;
+        waitingRetry = false;
+        auto held = fw::rewindInputs(replay.inputs, tick);
+        if (tick == fw::maxTicks) return;
+
+        // Native practice can restore after the player has changed what they
+        // are holding. Write the button transitions into the continuous run.
+        bool twoPlayers = owner->m_levelSettings && owner->m_levelSettings->m_twoPlayerMode;
+        for (int player = 0; player < (twoPlayers ? 2 : 1); ++player) {
+            auto* object = player == 0 ? owner->m_player1 : owner->m_player2;
+            if (!object) continue;
+            for (int button = 1; button <= 3; ++button) {
+                auto live = object->m_holdingButtons.find(button);
+                bool down = live != object->m_holdingButtons.end() && live->second;
+                fw::Input transition{tick + 1, button, player == 0, down};
+                if (held[fw::channel(transition)] != down) replay.inputs.push_back(transition);
+            }
+        }
     }
 
     void captureProof() {
@@ -237,7 +274,8 @@ struct Session {
     }
 
     void saveRecording(bool complete) {
-        captureProof();
+        // The normal-mode baseline will capture canonical positions.
+        std::erase_if(replay.inputs, [this](auto const& input) { return input.tick > tick; });
         replay.endTick = tick;
         replay.completed = complete;
         if (!fw::validInputs(replay.inputs, replay.endTick)) {
@@ -286,11 +324,10 @@ struct Session {
             conclude("Detenido.", active() || testInstalled);
             return;
         }
-        if (owner->m_isPlatformer || owner->m_useReplay || owner->m_isIgnoreDamageEnabled) {
-            say("Usa una copia clasica sin replay nativo ni modo invulnerable.");
+        if (owner->m_startPosObject || owner->m_useReplay || owner->m_isIgnoreDamageEnabled) {
+            say("Reinicia desde 0 y desactiva el replay nativo y la invulnerabilidad.");
             return;
         }
-        if (owner->m_isPracticeMode) owner->togglePracticeMode(false);
         if (action == Action::Record) {
             startRecording();
             return;
@@ -299,6 +336,7 @@ struct Session {
 
         trailEnabled = Mod::get()->getSettingValue<bool>("trail");
         referenceImport = false;
+        referenceNeedsProof = replay.proof.empty();
         mode = action == Action::Analyze ? Mode::Baseline : Mode::Showcase;
         resetGame();
         say(mode == Mode::Baseline ? "Verificando la macro original..." : "SHOWCASE | 240 TPS");
@@ -307,12 +345,12 @@ struct Session {
     void beginImport() {
         replay = std::move(*imported);
         imported.reset();
-        if (owner->m_useReplay || owner->m_isIgnoreDamageEnabled) {
-            say("Desactiva el replay nativo y la invulnerabilidad para importar.");
+        if (owner->m_startPosObject || owner->m_useReplay || owner->m_isIgnoreDamageEnabled) {
+            say("Reinicia desde 0 y desactiva el replay nativo y la invulnerabilidad.");
             return;
         }
-        if (owner->m_isPracticeMode) owner->togglePracticeMode(false);
         referenceImport = true;
+        referenceNeedsProof = true;
         mode = Mode::Baseline;
         resetGame();
         say("Verificando la macro importada...");
@@ -348,33 +386,49 @@ struct Session {
     }
 
     void verifyBaseline(bool died, bool completed) {
-        if (referenceImport && !died) {
+        if (referenceNeedsProof) {
+            if (died) {
+                conclude(fmt::format("La macro murio en normal al tick {}. Revisa ese tramo en practica.", tick), true);
+                return;
+            }
             if (tick == 1 || tick % sampleEvery == 0 || completed) captureProof();
-            if (completed) {
-                replay.endTick = tick;
+            if (completed || (!replay.completed && tick >= replay.endTick)) {
                 auto firstAfterEnd = std::upper_bound(replay.inputs.begin(), replay.inputs.end(), tick,
                     [](int value, fw::Input const& input) { return value < input.tick; });
                 if (firstAfterEnd == replay.inputs.begin()
                     || std::any_of(firstAfterEnd, replay.inputs.end(), [](auto const& input) { return input.down; })) {
-                    conclude("La macro importada no coincide con el final del nivel.", true);
+                    conclude("El final en normal no coincide con la macro.", true);
                     return;
                 }
+                replay.endTick = tick;
+                replay.completed = completed;
                 replay.inputs.erase(firstAfterEnd, replay.inputs.end());
-                conclude(fw::saveReplay(key, replay) ? "Macro importada. Pausa para medir."
-                    : "No se pudo guardar la macro importada.", true);
+                captureProof();
+                if (!fw::saveReplay(key, replay)) {
+                    conclude("No se pudo guardar la macro verificada.", true);
+                } else if (referenceImport) {
+                    conclude("Macro importada. Pausa para medir.", true);
+                } else if (load(true)) {
+                    search = {};
+                    beginTrial();
+                } else {
+                    conclude(message, true);
+                }
                 return;
             }
+            int allowance = referenceImport ? 0 : 2 * fw::ticksPerSecond;
+            if (tick >= std::min(fw::maxTicks, replay.endTick + allowance)) {
+                conclude("La macro no llego al final en modo normal.", true);
+                return;
+            }
+            return;
         }
         if (died || (completed && (!replay.completed || tick != replay.endTick))
-            || (!referenceImport && tick >= replay.endTick && replay.completed != completed)) {
-            conclude("La macro se desincronizo. Revisa la copia del nivel y los mods activos.", true);
+            || (tick >= replay.endTick && replay.completed != completed)) {
+            conclude("La macro se desincronizo. Revisa la version del nivel y los mods activos.", true);
             return;
         }
         if (tick < replay.endTick) return;
-        if (referenceImport) {
-            conclude("La macro importada no llego al final del nivel.", true);
-            return;
-        }
         search = {};
         beginTrial();
     }
@@ -398,20 +452,18 @@ struct Session {
         bool completed = owner->m_levelEndAnimationStarted || owner->m_hasCompletedLevel;
         if (mode == Mode::Record) {
             if (died) {
-                // Retry the attempt without replacing the last saved macro.
                 waitingRetry = true;
-                say("Intento fallido. Se grabara el siguiente intento.");
+                say("Volviendo al checkpoint...");
             } else if (tick > fw::maxTicks || replay.inputs.size() > fw::maxInputs) {
                 conclude("La macro supero el limite de grabacion.", true);
             } else {
-                if (tick == 1 || tick % sampleEvery == 0) captureProof();
                 if (completed) saveRecording(true);
             }
             return;
         }
 
         bool unmodifiedPrefix = mode == Mode::Trial && tick < trialChange;
-        if ((mode == Mode::Baseline && !referenceImport) || mode == Mode::Showcase || unmodifiedPrefix) {
+        if ((mode == Mode::Baseline && !referenceNeedsProof) || mode == Mode::Showcase || unmodifiedPrefix) {
             while (!died && proofIndex < replay.proof.size() && replay.proof[proofIndex].tick <= tick) {
                 if (!matches(replay.proof[proofIndex++], sample(owner, tick))) {
                     conclude("La trayectoria no coincide con la macro guardada.", true);
@@ -454,8 +506,10 @@ struct Session {
     void render() {
         createHud();
         std::string text = message;
-        if (mode == Mode::Record && !waitingRetry) text = fmt::format("REC | {} inputs | {:.1f}s", replay.inputs.size(), tick * stepTime);
-        if (mode == Mode::Baseline) text = fmt::format("Verificando macro | {:.1f}s", tick * stepTime);
+        if (mode == Mode::Record && !waitingRetry) {
+            text = fmt::format("REC PRACTICA | {} inputs | {:.1f}s", replay.inputs.size(), tick * stepTime);
+        }
+        if (mode == Mode::Baseline) text = fmt::format("Verificando en normal | {:.1f}s", tick * stepTime);
         if (mode == Mode::Trial) text = fmt::format("Midiendo click {}/{} | {:+} ticks", currentClick + 1, scanEnd, trialOffset);
         status->setString(text.c_str());
 
@@ -534,7 +588,8 @@ std::optional<std::string> makeCsv(PlayLayer* play) {
 class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool playerOne) {
         auto& s = session;
-        if (static_cast<GJBaseGameLayer*>(s.owner) != this || !s.active() || s.forwarding || s.waitingRetry || button < 1 || button > 3) {
+        if (static_cast<GJBaseGameLayer*>(s.owner) != this || !s.active() || s.resetting
+            || s.forwarding || s.waitingRetry || button < 1 || button > 3) {
             GJBaseGameLayer::handleButton(down, button, playerOne);
             return;
         }
@@ -556,6 +611,9 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
         }
         ++s.tick;
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+        if (s.mode == Mode::Record && m_gameState.m_commandIndex != 2u * static_cast<unsigned int>(s.tick)) {
+            s.clockMismatch = true;
+        }
 
         // Dispatch at the same point in the engine for recording and playback.
         // The game's input queue is consumed above, before player physics.
@@ -602,7 +660,8 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
             if (static_cast<GJBaseGameLayer*>(s.owner) == this) s.render();
             return;
         }
-        if (s.owner->m_isPracticeMode || s.owner->m_isIgnoreDamageEnabled) {
+        if (s.owner->m_isPracticeMode != (s.mode == Mode::Record)
+            || s.owner->m_isIgnoreDamageEnabled || s.owner->m_startPosObject) {
             s.conclude("La macro se detuvo al cambiar de modo.", true);
             s.render();
             return;
@@ -641,19 +700,16 @@ class $modify(ShowcasePlayLayer, PlayLayer) {
             PlayLayer::resetLevel();
             return;
         }
-        if (s.mode == Mode::Record) {
-            s.clearTimeline();
-            s.replay.inputs.clear();
-            s.replay.proof.clear();
-            s.waitingRetry = false;
+        if (s.mode == Mode::Record && m_isPracticeMode && !m_startPosObject) {
             m_replayRandSeed = s.replay.seed;
-            m_useReplay = true;
+            // Native checkpoint restoration uses the real held inputs.
+            m_useReplay = !getLastCheckpoint();
             s.resetting = true;
             PlayLayer::resetLevel();
             s.resetting = false;
             m_useReplay = false;
-            m_isTestMode = true;
             m_queuedButtons.clear();
+            s.resumeRecording(m_gameState.m_commandIndex);
             return;
         }
         if (s.active()) {
@@ -709,7 +765,7 @@ private:
             addButton(Action::Save, "Guardar tramo", {150.f, 105.f}, canSave);
             addButton(Action::Stop, "Detener", {150.f, 58.f}, true);
         } else {
-            addButton(Action::Record, "Grabar", {78.f, 108.f}, true);
+            addButton(Action::Record, "Grabar practica", {78.f, 108.f}, true);
             addButton(Action::Import, "Importar", {222.f, 108.f}, true);
             addButton(Action::Analyze, "Medir", {78.f, 73.f}, true);
             addButton(Action::Showcase, "Showcase", {222.f, 73.f}, true);
@@ -800,7 +856,7 @@ private:
 class $modify(ShowcasePauseLayer, PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
-        if (!allowed(PlayLayer::get()) || !m_mainLayer) return;
+        if (!allowed(PlayLayer::get())) return;
         auto* menu = CCMenu::create();
         menu->setID("frame-window-pause-menu"_spr);
         menu->setPosition({0.f, 0.f});
@@ -808,9 +864,9 @@ class $modify(ShowcasePauseLayer, PauseLayer) {
         auto* button = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(ShowcasePauseLayer::openPanel));
         auto size = CCDirector::sharedDirector()->getWinSize();
         button->setScale(0.52f);
-        button->setPosition({size.width - 53.f, 16.f});
+        button->setPosition({size.width - 53.f, 20.f});
         menu->addChild(button);
-        m_mainLayer->addChild(menu, 20);
+        addChild(menu, 100);
     }
 
     void openPanel(CCObject*) {
