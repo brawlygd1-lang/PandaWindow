@@ -1,4 +1,5 @@
-#include "../src/Timing.hpp"
+#include "../src/Practice.hpp"
+#include <map>
 
 #include <cassert>
 
@@ -68,6 +69,57 @@ int main() {
     assert(released.size() == 4);
     releaseAtCheckpoint(released, 0);
     assert(released.empty());
+
+    // Repeated deaths while holding jump, including release before respawn.
+    struct Player {
+        std::map<int, bool> m_holdingButtons{{1, true}};
+        bool m_jumpBuffered = true, m_wasJumpBuffered = true, m_stateJumpBuffered = true;
+        bool m_statePreJump = true, m_stateRingJump = true;
+        int releases = 0;
+        void releaseButton(int button) {
+            assert(button == 1);
+            ++releases; // A locked player can ignore the native release.
+        }
+    };
+    auto checkNeutral = [](Player const& p) {
+        assert(!p.m_holdingButtons.at(1) && !p.m_jumpBuffered && !p.m_wasJumpBuffered);
+        assert(!p.m_stateJumpBuffered && !p.m_statePreJump && !p.m_stateRingJump);
+    };
+    PracticeRecorder recorder;
+    std::vector<Input> route;
+    assert(recorder.observe(route, 3, 1, true, true, false));
+    for (int retry = 0; retry < 200; ++retry) {
+        Player p1, p2;
+        neutralizeJump(&p1, 1);
+        neutralizeJump(&p2, 1);
+        checkNeutral(p1);
+        checkNeutral(p2);
+        neutralizeJump(&p1, 1);
+        assert(p1.releases == 1);
+        assert(recorder.observe(route, 20, 1, true, false, true));
+        assert(!recorder.observe(route, 20, 1, true, true, true));
+        recorder.restore(route, 5);
+        assert(route.size() == 2 && route.front().tick == 4 && route.back().tick == 6 && !route.back().down);
+        assert(!recorder.held[0] && !recorder.held[3]);
+        assert(recorder.observe(route, 5, 1, true, false, false)); // late up
+        assert(route.size() == 2);
+        assert(recorder.observe(route, 5, 1, true, true, false)); // immediate fresh press
+        assert(route.size() == 3 && route.back().tick == 6 && route.back().down);
+        recorder.inCommands = true;
+        assert(recorder.observe(route, 6, 1, true, true, false));
+        assert(route.size() == 3);
+        assert(recorder.observe(route, 6, 1, true, false, false));
+        assert(recorder.observe(route, 6, 1, false, true, false));
+        assert(route.size() == 5 && route.back().tick == 6 && !route.back().playerOne);
+        assert(validInputs(route, 6));
+    }
+    recorder.restore(route, 0);
+    assert(route.empty() && !recorder.held[0] && !recorder.held[3]);
+    Player checkpoint;
+    checkpoint.m_holdingButtons[1] = false;
+    neutralizeJump(&checkpoint, 1);
+    checkNeutral(checkpoint);
+    assert(checkpoint.releases == 1);
 
     Click wide{0, std::nullopt, -18, 18};
     Search quick;

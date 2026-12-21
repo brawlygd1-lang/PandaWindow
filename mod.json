@@ -6,11 +6,13 @@
   },
   "id": "lukas.frame-window-showcase",
   "name": "Frame Window Showcase",
-  "version": "v1.2.0",
+  "version": "v1.2.1",
   "developer": "Lukas",
   "description": "Record a classic level in Practice, then measure and show click windows in one continuous replay.",
   "resources": {
-    "files": ["resources/frame-window.wav"]
+    "files": [
+      "resources/frame-window.wav"
+    ]
   },
   "settings": {
     "radius": {
@@ -72,6 +74,16 @@
     "trail": {
       "type": "bool",
       "name": "Mostrar estela",
+      "default": true
+    },
+    "record-indicator": {
+      "type": "bool",
+      "name": "Mostrar REC al grabar",
+      "default": true
+    },
+    "show-counts": {
+      "type": "bool",
+      "name": "Mostrar contadores en Showcase",
       "default": true
     }
   }

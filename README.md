@@ -17,9 +17,11 @@ Los jobs usan el SDK declarado en `mod.json` y una revisión fija de los binding
 2. Elige **Grabar practica**. Esto activa práctica y empieza a registrar desde el 0 %. Al morir o usar **Reiniciar** en pausa, la grabación se ajusta al punto al que vuelva el juego. Quedan los inputs hasta ese punto y se sueltan los botones para la siguiente pulsación. Llegar al final guarda la macro automáticamente. Para guardar antes, usa **Pausa → Frame Windows → Guardar tramo**.
 3. Si ya tienes una macro del mismo nivel, puedes usar **Importar** con un archivo GDR en JSON (`.gdr.json` o `.gdr` con contenido JSON). El mod comprueba que llega al final antes de guardarla. Usa la misma versión del nivel y sus objetos. Los formatos binarios y las correcciones de posición específicas de otros bots quedan fuera de este importador.
 4. Elige **Showcase** para revisar la macro de corrido en modo normal. Las ventanas que ya mediste muestran círculos, contador y un click sonoro que usa el volumen de efectos del juego. El juego marca la reproducción automática como prueba. Puedes capturarla con el grabador de pantalla de tu Samsung.
-5. Abre **Frame Windows → Medir** para calcular ventanas. El mod verifica una vez la ruta en modo normal y luego prueba variantes de los clicks de la macro guardada. Si falla la ruta original, muestra el tick de la muerte. **Detener** conserva las mediciones ya terminadas. Para medir por partes, usa **Medir desde el click** y **Medir hasta el click** con el mismo radio, horizonte y ajuste de soltada.
+5. Abre **Frame Windows → Medir** para calcular ventanas. El mod verifica una vez la ruta en modo normal y luego prueba variantes de los clicks de la macro guardada. Si falla la ruta original, muestra el tick de la muerte. Al terminar la medición se abre la pausa. Vuelve a **Frame Windows** para ver el resultado y elegir **Showcase**. **Detener** conserva las mediciones ya terminadas. Para medir por partes, usa **Medir desde el click** y **Medir hasta el click** con el mismo radio, horizonte y ajuste de soltada.
 
 **Medicion rapida** confirma hasta 11 ticks válidos por click. Desactívala si necesitas probar el radio completo. **Tiempo de medicion por cuadro** regula cuánto tiempo se dedica a simular en cada cuadro. **Exportar CSV** guarda los resultados de cada click.
+
+Al grabar, el juego recibe las pulsaciones directamente. Si mueres con el botón apretado, se cancela el salto pendiente. Para saltar de nuevo, suelta y vuelve a pulsar. Puedes ocultar **Mostrar REC al grabar** y **Mostrar contadores en Showcase** en los ajustes. La medición usa reinicios reales del nivel y puede sumar intentos. El panel de medición cubre la partida mientras se prueban los márgenes.
 
 Cada nivel se identifica por sus datos. Guardar otra grabación o importar una macro válida reemplaza la macro de ese nivel. Los resultados se asocian a la grabación y ajustes con los que se midieron.
 
@@ -34,7 +36,7 @@ Cada nivel se identifica por sus datos. Guardar otra grabación o importar una m
 
 ## Prueba rápida
 
-En un nivel clásico corto, empieza a grabar, coloca un checkpoint y continúa hasta morir. Tras volver al checkpoint, supera el tramo y guarda. Ejecuta **Medir** y luego **Showcase**. La reproducción debe seguir desde el inicio y mostrar los clicks de la ruta exitosa. Abre el CSV y comprueba que `width_ticks` equivale a `early_ticks + 1 + late_ticks`.
+En un nivel clásico corto, empieza a grabar y coloca un checkpoint en suelo plano. Muere manteniendo salto, suéltalo durante la muerte y espera sin tocar nada. Repite soltando después de aparecer. Prueba también Reiniciar desde pausa. En cada caso el cubo debe seguir sin saltar hasta el siguiente clic. Tras volver al checkpoint, supera el tramo y guarda. Ejecuta **Medir** y luego **Showcase**. La reproducción debe seguir desde el inicio y mostrar los clicks de la ruta exitosa. Abre el CSV y comprueba que `width_ticks` equivale a `early_ticks + 1 + late_ticks`.
 
 El test de cálculo de márgenes se ejecuta automáticamente en GitHub Actions. También se puede correr con un compilador C++23.
 

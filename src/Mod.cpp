@@ -5,6 +5,7 @@
 #include <Geode/ui/Popup.hpp>
 
 #include "Replay.hpp"
+#include "Practice.hpp"
 
 #include <array>
 #include <chrono>
@@ -88,7 +89,7 @@ struct Session {
     fw::Results results;
     std::vector<fw::Click> clicks;
     std::vector<fw::Input> trial;
-    std::vector<fw::Input> pendingInputs;
+    fw::PracticeRecorder recorder;
     fw::Search search;
     std::uint64_t key = 0;
     std::uint64_t replayKey = 0;
@@ -114,11 +115,17 @@ struct Session {
     bool forwarding = false;
     bool restartPending = false;
     bool waitingRetry = false;
+    bool scanReachedEnd = false;
+    bool pauseAfterReset = false;
     bool clockMismatch = false;
     bool referenceImport = false;
     bool referenceNeedsProof = false;
     bool finishByCompletion = false;
     bool trailEnabled = true;
+    bool showRec = true;
+    bool showCounts = true;
+    bool graphicsVisible = false;
+    Clock::time_point messageUntil{};
     bool singleStepTrials = false;
     bool batchedThisTrial = false;
     bool hasMeasurements = false;
@@ -154,6 +161,7 @@ struct Session {
     void say(std::string text) {
         message = std::move(text);
         lastStatusUpdate = {};
+        messageUntil = Clock::now() + std::chrono::seconds(4);
         log::info("{}", message);
     }
 
@@ -163,8 +171,9 @@ struct Session {
         hud->setID("frame-window-hud"_spr);
         owner->addChild(hud, 101);
         draw = CCDrawNode::create();
+        draw->setVisible(false);
         hud->addChild(draw);
-        scanBackdrop = CCLayerColor::create({4, 7, 13, 160});
+        scanBackdrop = CCLayerColor::create({9, 16, 30, 255});
         hud->addChild(scanBackdrop, 2);
         statusBackdrop = CCLayerColor::create({8, 12, 20, 222});
         hud->addChild(statusBackdrop, 3);
@@ -174,6 +183,7 @@ struct Session {
             node->setScale(scale);
             node->setAnchorPoint({0.f, 0.5f});
             node->setPosition(pos);
+            node->setVisible(false);
             hud->addChild(node, 1);
             return node;
         };
@@ -181,7 +191,7 @@ struct Session {
         status->setAnchorPoint({0.5f, 0.5f});
         status->setZOrder(4);
         for (std::size_t i = 0; i < counts.size(); ++i) {
-            counts[i] = label({8.f, size.height - 14.f - 14.f * static_cast<float>(7 - i)}, 0.39f);
+            counts[i] = label({12.f, size.height - 56.f - 14.f * static_cast<float>(7 - i)}, 0.36f);
             counts[i]->setColor(colors[i]);
         }
         for (auto*& node : markerText) node = label({}, 0.31f);
@@ -196,11 +206,26 @@ struct Session {
         proofIndex = 0;
         displayClick = 0;
         clockMismatch = false;
-        pendingInputs.clear();
+        recorder = {};
+        scanReachedEnd = false;
         batchedThisTrial = false;
         totals.fill(0);
         trail.clear();
         markers.clear();
+    }
+
+    void clearJump() {
+        auto jump = static_cast<PlayerButton>(1);
+        fw::neutralizeJump(owner->m_player1, jump);
+        fw::neutralizeJump(owner->m_player2, jump);
+        owner->m_jumping = false;
+    }
+
+    void neutralStart() {
+        // Discard GD's synthetic restore presses *and* apply the release that
+        // clearing its queue would otherwise throw away. Keep touch IDs intact.
+        owner->m_queuedButtons.clear();
+        clearJump();
     }
 
     void resetGame() {
@@ -219,7 +244,7 @@ struct Session {
         resetting = false;
         owner->m_useReplay = false;
         owner->m_isTestMode = true;
-        owner->m_queuedButtons.clear();
+        neutralStart();
         owner->updateTestModeLabel();
     }
 
@@ -227,6 +252,7 @@ struct Session {
         restoreTestFlag();
         resetting = true;
         owner->resetLevelFromStart();
+        neutralStart();
         resetting = false;
         owner->updateTestModeLabel();
     }
@@ -239,9 +265,9 @@ struct Session {
 
     void conclude(std::string text, bool reset) {
         if (!flushResults()) text = "No se pudieron guardar todas las ventanas medidas.";
+        pauseAfterReset = scanning() && reset;
         mode = Mode::Idle;
         waitingRetry = false;
-        pendingInputs.clear();
         say(std::move(text));
         if (reset) restartPending = true;
     }
@@ -273,13 +299,14 @@ struct Session {
         resetting = true;
         owner->resetLevelFromStart();
         resetting = false;
-        owner->m_queuedButtons.clear();
+        neutralStart();
         if (!owner->m_isPracticeMode) {
             say("El juego salio de practica al reiniciar. Activa practica e intentalo otra vez.");
             return;
         }
         // Use the seed the game picked for this actual practice attempt.
         replay.seed = owner->m_recordSeed;
+        showRec = Mod::get()->getSettingValue<bool>("record-indicator");
         mode = Mode::Record;
         say("Grabando en practica...");
     }
@@ -294,17 +321,8 @@ struct Session {
         tick = *restored;
         waitingRetry = false;
         if (tick == 0) replay.seed = owner->m_recordSeed;
-        fw::releaseAtCheckpoint(replay.inputs, tick);
-        if (owner->m_player1) owner->m_player1->releaseAllButtons();
-        if (owner->m_player2) owner->m_player2->releaseAllButtons();
-        if (auto* ui = owner->m_uiLayer) {
-            ui->m_p1TouchId = -1;
-            ui->m_p2TouchId = -1;
-            ui->m_p1Jumping = false;
-            ui->m_p2Jumping = false;
-            ui->resetUINodeState();
-        }
-        say(tick > 0 ? "Grabacion retomada desde el checkpoint." : "Grabacion reiniciada desde el 0%.");
+        recorder.restore(replay.inputs, tick);
+        neutralStart();
     }
 
     void captureProof() {
@@ -389,6 +407,7 @@ struct Session {
         }
         if (!load(action == Action::Analyze) || !enterNormalMode()) return;
 
+        showCounts = Mod::get()->getSettingValue<bool>("show-counts");
         trailEnabled = Mod::get()->getSettingValue<bool>("trail");
         hasMeasurements = std::any_of(results.begin(), results.end(), [](auto const& window) {
             return window.has_value();
@@ -450,7 +469,7 @@ struct Session {
             ++currentClick;
             search = {};
         }
-        conclude("Medicion lista. Pausa y elige Showcase.", true);
+        conclude("Medicion lista. Elige Showcase.", true);
     }
 
     void verifyBaseline(bool died, bool completed) {
@@ -475,7 +494,7 @@ struct Session {
                 if (!fw::saveReplay(key, replay)) {
                     conclude("No se pudo guardar la macro verificada.", true);
                 } else if (referenceImport) {
-                    conclude("Macro importada. Pausa para medir.", true);
+                    conclude("Macro importada. Elige Medir.", true);
                 } else if (load(true)) {
                     search = {};
                     beginTrial();
@@ -533,12 +552,11 @@ struct Session {
         }
         bool died = owner->m_playerDied || (owner->m_player1 && owner->m_player1->m_isDead)
             || (owner->m_gameState.m_isDualMode && owner->m_player2 && owner->m_player2->m_isDead);
-        bool completed = owner->m_levelEndAnimationStarted || owner->m_hasCompletedLevel;
+        bool completed = (scanning() && scanReachedEnd) || owner->m_levelEndAnimationStarted || owner->m_hasCompletedLevel;
         if (mode == Mode::Record) {
             if (died) {
-                pendingInputs.clear();
                 waitingRetry = true;
-                say("Volviendo al checkpoint...");
+                neutralStart();
             } else if (tick > fw::maxTicks || replay.inputs.size() > fw::maxInputs) {
                 conclude("La macro supero el limite de grabacion.", true);
             } else {
@@ -587,7 +605,7 @@ struct Session {
                 trail.push_back({tick, owner->m_player1->getPosition()});
             }
             if (completed || tick >= endLimit) {
-                conclude(hasMeasurements ? "SHOWCASE | Fin de la macro" : "Vista previa terminada. Pausa para medir.", false);
+                conclude(hasMeasurements ? "" : "Vista previa terminada. Pausa para medir.", false);
                 if (!completed) owner->pauseGame(false);
             }
         }
@@ -597,12 +615,13 @@ struct Session {
         createHud();
         auto now = Clock::now();
         auto size = CCDirector::sharedDirector()->getWinSize();
-        scanBackdrop->setVisible(scanning());
+        bool cover = scanning() || pauseAfterReset;
+        scanBackdrop->setVisible(cover);
         if (now - lastStatusUpdate >= std::chrono::milliseconds(66)) {
             lastStatusUpdate = now;
-            std::string text = message;
-            if (mode == Mode::Record && !waitingRetry) {
-                text = fmt::format("REC PRACTICA  |  {} inputs  |  {:.1f} s", replay.inputs.size(), tick * stepTime);
+            std::string text = (active() || now < messageUntil || cover) ? message : "";
+            if (mode == Mode::Record) {
+                text = showRec ? "REC" : "";
             } else if (mode == Mode::Baseline) {
                 text = fmt::format("Verificando en normal  |  {:.1f} s  |  Pausa para detener", tick * stepTime);
             } else if (mode == Mode::Trial) {
@@ -614,24 +633,29 @@ struct Session {
                 renderedStatus = std::move(text);
                 status->setString(renderedStatus.c_str());
             }
-            float y = scanning() ? size.height * 0.48f : 34.f;
+            bool recording = mode == Mode::Record;
+            float x = recording ? size.width - 39.f : size.width * 0.5f;
+            float y = cover ? size.height * 0.48f : (recording ? 22.f : 34.f);
+            status->setColor(recording ? colors[0] : ccColor3B{255, 255, 255});
             float width = status->getContentSize().width;
-            float scale = std::min(0.37f, (size.width - 34.f) / std::max(1.f, width));
+            float scale = std::min(recording ? 0.32f : 0.37f, (size.width - 34.f) / std::max(1.f, width));
             status->setScale(scale);
-            status->setPosition({size.width * 0.5f, y});
+            status->setPosition({x, y});
             float panelWidth = width * scale + 20.f;
             statusBackdrop->setContentSize({panelWidth, 19.f});
-            statusBackdrop->setPosition({(size.width - panelWidth) * 0.5f, y - 9.5f});
+            statusBackdrop->setPosition({x - panelWidth * 0.5f, y - 9.5f});
             status->setVisible(!renderedStatus.empty());
             statusBackdrop->setVisible(!renderedStatus.empty());
         }
 
-        bool visible = hasMeasurements && (mode == Mode::Showcase
-            || (mode == Mode::Idle && message.starts_with("SHOWCASE")));
+        bool visible = hasMeasurements && mode == Mode::Showcase;
+        if (!visible && !graphicsVisible) return;
+        graphicsVisible = visible;
+        draw->setVisible(visible);
         draw->clear();
         for (std::size_t i = 0; i < counts.size(); ++i) {
-            counts[i]->setVisible(visible);
-            if (visible && renderedTotals[i] != totals[i]) {
+            counts[i]->setVisible(visible && showCounts);
+            if (visible && showCounts && renderedTotals[i] != totals[i]) {
                 counts[i]->setString(fmt::format("{}   {}", bands[i], totals[i]).c_str());
                 renderedTotals[i] = totals[i];
             }
@@ -709,8 +733,12 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
             GJBaseGameLayer::handleButton(down, button, playerOne);
             return;
         }
-        if (s.mode == Mode::Record && !s.waitingRetry && !m_playerDied) {
-            s.pendingInputs.push_back({0, button, playerOne, down});
+        if (s.mode == Mode::Record) {
+            bool dead = s.waitingRetry || m_playerDied || (m_player1 && m_player1->m_isDead)
+                || (m_gameState.m_isDualMode && m_player2 && m_player2->m_isDead);
+            if (s.recorder.observe(s.replay.inputs, s.tick, button, playerOne, down, dead)) {
+                GJBaseGameLayer::handleButton(down, button, playerOne);
+            }
         }
     }
 
@@ -727,29 +755,25 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
             return;
         }
         ++s.tick;
-        GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
-        if (s.mode == Mode::Record && m_gameState.m_commandIndex != 2u * static_cast<unsigned int>(s.tick)) {
-            s.clockMismatch = true;
-        }
-
-        // Dispatch at the same point in the engine for recording and playback.
-        // The game's input queue is consumed above, before player physics.
-        s.forwarding = true;
-        auto send = [&](fw::Input const& input) {
-            GJBaseGameLayer::handleButton(input.down, input.button, input.playerOne);
-        };
         if (s.mode == Mode::Record) {
-            for (auto input : s.pendingInputs) {
-                input.tick = s.tick;
-                send(input);
-                s.replay.inputs.push_back(input);
+            if (s.recorder.firstStep) {
+                s.recorder.firstStep = false;
+                // A real input received before this step must survive. The game's
+                // queued inputs for this new attempt are still consumed below.
+                if (!s.recorder.held[0] && !s.recorder.held[3]) s.clearJump();
             }
-            s.pendingInputs.clear();
-        } else {
-            auto const& inputs = s.mode == Mode::Trial ? s.trial : s.replay.inputs;
-            while (s.runInput < inputs.size() && inputs[s.runInput].tick == s.tick) {
-                send(inputs[s.runInput++]);
-            }
+            s.recorder.inCommands = true;
+            GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+            s.recorder.inCommands = false;
+            if (m_gameState.m_commandIndex != 2u * static_cast<unsigned int>(s.tick)) s.clockMismatch = true;
+            return;
+        }
+        GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+        s.forwarding = true;
+        auto const& inputs = s.mode == Mode::Trial ? s.trial : s.replay.inputs;
+        while (s.runInput < inputs.size() && inputs[s.runInput].tick == s.tick) {
+            auto const& input = inputs[s.runInput++];
+            GJBaseGameLayer::handleButton(input.down, input.button, input.playerOne);
         }
         s.forwarding = false;
     }
@@ -770,7 +794,21 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
         if (s.restartPending) {
             s.restartPending = false;
             if (s.mode == Mode::Trial) s.beginTrial();
-            else s.resetClean();
+            else {
+                s.resetClean();
+                if (s.pauseAfterReset) {
+                    s.pauseAfterReset = false;
+                    s.messageUntil = Clock::now() + std::chrono::seconds(4);
+                    s.lastStatusUpdate = {};
+                    s.render();
+                    s.owner->pauseGame(false);
+                    return;
+                }
+            }
+        }
+        if (s.pauseAfterReset) {
+            s.render();
+            return;
         }
         if (!s.active() || s.waitingRetry) {
             GJBaseGameLayer::update(dt);
@@ -828,6 +866,24 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
 };
 
 class $modify(ShowcasePlayLayer, PlayLayer) {
+    // Trials can finish several times in a second. Starting GD's normal end
+    // sequence here leaves callbacks alive in the next attempt.
+    void playEndAnimationToPos(CCPoint position) {
+        if (session.owner == this && session.scanning()) {
+            session.scanReachedEnd = true;
+            return;
+        }
+        PlayLayer::playEndAnimationToPos(position);
+    }
+
+    void levelComplete() {
+        if (session.owner == this && session.scanning()) {
+            session.scanReachedEnd = true;
+            return;
+        }
+        PlayLayer::levelComplete();
+    }
+
     void resetLevel() {
         auto& s = session;
         if (s.owner != this || s.resetting) {
@@ -836,18 +892,20 @@ class $modify(ShowcasePlayLayer, PlayLayer) {
         }
         if (s.mode == Mode::Record && m_isPracticeMode) {
             s.resetting = true;
+            s.neutralStart();
             PlayLayer::resetLevel();
-            s.resetting = false;
-            m_queuedButtons.clear();
             s.resumeRecording(m_gameState.m_commandIndex);
+            s.resetting = false;
             return;
         }
         if (s.active()) {
             s.conclude("La macro se detuvo al reiniciar el nivel.", false);
         } else {
             s.message.clear();
+            s.lastStatusUpdate = {};
         }
         s.restartPending = false;
+        s.pauseAfterReset = false;
         s.restoreTestFlag();
         s.clearTimeline();
         PlayLayer::resetLevel();
@@ -887,8 +945,10 @@ private:
         setTitle("Frame Window Showcase", "goldFont.fnt", 0.69f);
         m_pause = pause;
         m_play = play;
-        auto* help = CCLabelBMFont::create("Macros locales y ventanas a 240 TPS", "bigFont.fnt");
-        help->setScale(0.36f);
+        bool showResult = session.owner == play && !session.busy() && !session.message.empty();
+        auto* help = CCLabelBMFont::create(showResult ? session.message.c_str() :
+            "Macros locales y ventanas a 240 TPS", "bigFont.fnt");
+        help->setScale(std::min(0.36f, 270.f / std::max(1.f, help->getContentSize().width)));
         help->setPosition({150.f, 145.f});
         m_mainLayer->addChild(help);
 
@@ -911,7 +971,9 @@ private:
         auto* sprite = ButtonSprite::create(title);
         auto* item = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(ShowcasePopup::choose));
         item->setTag(static_cast<int>(action));
-        item->setScale(0.7f);
+        item->m_baseScale = std::min(0.7f, 122.f / std::max(1.f, sprite->getContentSize().width));
+        item->setScale(item->m_baseScale);
+        item->m_scaleMultiplier = 1.05f;
         item->setEnabled(enabled);
         if (!enabled) sprite->setOpacity(110);
         m_buttonMenu->addChildAtPosition(item, Anchor::BottomLeft, at);
@@ -1002,8 +1064,10 @@ class $modify(ShowcasePauseLayer, PauseLayer) {
         auto* sprite = ButtonSprite::create("Frame Windows");
         auto* button = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(ShowcasePauseLayer::openPanel));
         auto size = CCDirector::sharedDirector()->getWinSize();
-        button->setScale(0.52f);
-        button->setPosition({size.width - 53.f, 20.f});
+        button->m_baseScale = std::min(0.57f, 96.f / std::max(1.f, sprite->getContentSize().width));
+        button->setScale(button->m_baseScale);
+        button->m_scaleMultiplier = 1.05f;
+        button->setPosition({size.width - 66.f, 23.f});
         menu->addChild(button);
         addChild(menu, 100);
     }
