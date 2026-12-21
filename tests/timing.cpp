@@ -1,6 +1,6 @@
 #include "../src/Practice.hpp"
 #include "../src/Cues.hpp"
-#include <map>
+
 
 #include <cassert>
 
@@ -62,105 +62,54 @@ int main() {
     held = rewindInputs(retried, *checkpointTick(0, 7));
     assert(retried.empty() && !held[0] && !held[3]);
 
-    auto released = macro;
-    releaseAtCheckpoint(released, 6);
-    assert(released.size() == 4 && released[2].tick == 7 && !released[2].down);
-    assert(released[3].tick == 7 && !released[3].down && !released[3].playerOne);
-    releaseAtCheckpoint(released, 6);
-    assert(released.size() == 4);
-    releaseAtCheckpoint(released, 0);
-    assert(released.empty());
-
-    // Repeated deaths while holding jump, including release before respawn.
-    struct Player {
-        std::map<int, bool> m_holdingButtons{{1, true}};
-        bool m_jumpBuffered = true, m_wasJumpBuffered = true, m_stateJumpBuffered = true;
-        bool m_statePreJump = true, m_stateRingJump = true;
-        int releases = 0;
-        void releaseButton(int button) {
-            assert(button == 1);
-            ++releases; // A locked player can ignore the native release.
-        }
-    };
-    auto checkNeutral = [](Player const& p) {
-        assert(!p.m_holdingButtons.at(1) && !p.m_jumpBuffered && !p.m_wasJumpBuffered);
-        assert(!p.m_stateJumpBuffered && !p.m_statePreJump && !p.m_stateRingJump);
-    };
+    // A checkpoint can precede the jump, contain a hold, or be at zero.
+    // The recorder can only edit its journal. Commands from GD remain authoritative.
     PracticeRecorder recorder;
-    std::vector<Input> route;
-    assert(recorder.observe(route, 3, 1, true, true, false));
-    for (int retry = 0; retry < 200; ++retry) {
-        Player p1, p2;
-        neutralizeJump(&p1, 1);
-        neutralizeJump(&p2, 1);
-        checkNeutral(p1);
-        checkNeutral(p2);
-        neutralizeJump(&p1, 1);
-        assert(p1.releases == 1);
-        assert(recorder.observe(route, 20, 1, true, false, true));
-        assert(!recorder.observe(route, 20, 1, true, true, true));
-        recorder.restore(route, 5);
-        assert(route.size() == 2 && route.front().tick == 4 && route.back().tick == 6 && !route.back().down);
-        assert(!recorder.held[0] && !recorder.held[3]);
-        assert(recorder.observe(route, 5, 1, true, false, false)); // late up
-        assert(route.size() == 2);
-        assert(recorder.observe(route, 5, 1, true, true, false)); // immediate fresh press
-        assert(route.size() == 3 && route.back().tick == 6 && route.back().down);
-        recorder.inCommands = true;
-        assert(!recorder.observe(route, 6, 1, true, true, false));
-        assert(route.size() == 3);
-        assert(recorder.observe(route, 6, 1, true, false, false));
-        assert(recorder.observe(route, 6, 1, false, true, false));
-        assert(route.size() == 5 && route.back().tick == 6 && !route.back().playerOne);
-        assert(validInputs(route, 6));
-    }
+    auto route = macro;
+    recorder.restore(route, 6);
+    assert(route.size() == 2 && recorder.held[0] && recorder.held[3]);
+    recorder.inCommands = true;
+    recorder.observe(route, 7, 1, true, false);
+    recorder.afterReset(route, 7, false, true);
+    assert(route.size() == 3 && !route.back().down && recorder.held[3]);
+    recorder.afterReset(route, 8, false, false);
+    assert(route.size() == 3); // the fallback only runs once
+    recorder.restore(route, 6);
+    recorder.afterReset(route, 7, false, false);
+    assert(route.size() == 4 && route[2].tick == 7 && !route[2].down && !route[3].down);
     recorder.restore(route, 0);
     assert(route.empty() && !recorder.held[0] && !recorder.held[3]);
-    // Pause flushes an event for the next tick, then releases both players.
-    recorder.observe(route, 2, 1, true, true, false);
-    recorder.observe(route, 2, 1, false, true, false);
+    recorder.afterReset(route, 1, true, true);
+    assert(route.empty()); // a state sample cannot invent a press
+
+    // The death suffix must disappear at each retry. A genuine new tap at
+    // the first tick takes priority over a stale player-state snapshot.
+    recorder.observe(route, 3, 1, true, true);
+    for (int retry = 0; retry < 200; ++retry) {
+        recorder.restore(route, 5);
+        assert(route.size() == 1 && route.front().tick == 4);
+        recorder.inCommands = true;
+        recorder.observe(route, 6, 1, true, false);
+        recorder.observe(route, 6, 1, true, true);
+        recorder.observe(route, 6, 1, true, true);
+        recorder.afterReset(route, 6, false, false);
+        assert(route.size() == 3 && route[1].tick == 6 && !route[1].down);
+        assert(route.back().down && route.back().tick == 6);
+        recorder.observe(route, 7, 1, true, false);
+        recorder.observe(route, 7, 1, false, true);
+        assert(route.size() == 5 && !route.back().playerOne && validInputs(route, 7));
+    }
+    recorder.restore(route, 0);
+    recorder.observe(route, 2, 1, true, true);
+    recorder.observe(route, 2, 1, false, true);
     recorder.pause(route, 2);
     recorder.pause(route, 2);
     assert(route.size() == 4 && !route[2].down && !route[3].down);
     assert(route[2].playerOne && !route[3].playerOne && validInputs(route, 3));
-    recorder.observe(route, 3, 1, true, true, false);
+    recorder.observe(route, 3, 1, true, true);
     assert(route.size() == 5 && route.back().down);
     recorder.restore(route, 1);
     assert(route.empty());
-    Player checkpoint;
-    checkpoint.m_holdingButtons[1] = false;
-    neutralizeJump(&checkpoint, 1);
-    checkNeutral(checkpoint);
-    assert(checkpoint.releases == 1);
-
-    // An old keyboard repeat must not jump on respawn. P2 and a new
-    // press in the exact same tick as the release still work.
-    recorder.carried = {true, false};
-    assert(!recorder.observe(route, 0, 1, true, true, false));
-    assert(recorder.observe(route, 0, 1, false, true, false));
-    assert(recorder.observe(route, 0, 1, true, false, false));
-    assert(recorder.observe(route, 0, 1, true, true, false));
-    assert(route.size() == 2 && !route.front().playerOne && route.back().playerOne);
-    recorder.restore(route, 0);
-    recorder.carried = {true, true};
-    recorder.poll(false, true);
-    assert(recorder.observe(route, 1, 1, true, true, false));
-    assert(!recorder.observe(route, 1, 1, false, true, false));
-    recorder.pause(route, 1);
-    assert(!recorder.carried[1]);
-
-    recorder.restore(route, 0);
-    assert(recorder.awaitingPress[0] && recorder.awaitingPress[1]);
-    recorder.inCommands = true;
-    assert(recorder.observe(route, 1, 1, true, true, false, true));
-    assert(!recorder.awaitingPress[0] && recorder.awaitingPress[1]);
-    assert(!recorder.missingRelease(0, true));
-    assert(recorder.missingRelease(0, false));
-    assert(recorder.observe(route, 2, 1, true, false, false));
-    assert(!recorder.missingRelease(0, false));
-    assert(recorder.observe(route, 3, 1, true, true, false));
-    assert(!recorder.missingRelease(0, false)); // external control has no physical signal
-    assert(validInputs(route, 3));
 
     // A false raw flag in solo or shared dual still targets the visible cube.
     assert(primaryLane(false, false, false));

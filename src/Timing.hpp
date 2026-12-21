@@ -58,16 +58,6 @@ inline std::array<bool, 6> rewindInputs(std::vector<Input>& inputs, int tick) {
     return held;
 }
 
-inline void releaseAtCheckpoint(std::vector<Input>& inputs, int tick) {
-    auto held = rewindInputs(inputs, tick);
-    if (tick >= maxTicks) return;
-    for (int channelIndex = 0; channelIndex < 6; ++channelIndex) {
-        if (held[channelIndex]) {
-            inputs.push_back({tick + 1, channelIndex % 3 + 1, channelIndex < 3, false});
-        }
-    }
-}
-
 inline int batchUntil(int tick, int boundary, int limit) {
     return std::clamp(boundary - tick, 1, limit);
 }

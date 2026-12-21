@@ -20,7 +20,7 @@ constexpr double stepTime = 1.0 / fw::ticksPerSecond;
 constexpr int sampleEvery = 60;
 
 enum class Mode { Idle, Record, Baseline, Trial, Showcase };
-enum class Action { Record, Save, Analyze, Showcase, Import, Export, Stop };
+enum class Action { Record, Save, Analyze, Showcase, Import, Export, Stop, Report };
 
 const std::array<ccColor3B, 8> colors{{
     {255, 106, 101}, {255, 170, 90}, {255, 226, 109}, {241, 241, 251},
@@ -80,6 +80,27 @@ ccColor4F rgba(ccColor3B color, float alpha = 1.f) {
     return {color.r / 255.f, color.g / 255.f, color.b / 255.f, alpha};
 }
 
+// Read-only snapshots. The pause panel can show the last attempt without
+// changing the HUD, writing to disk or tracking touch coordinates.
+bool jumpHeld(PlayerObject const* player) {
+    if (!player) return false;
+    auto const& buttons = player->m_holdingButtons;
+    auto it = buttons.find(1);
+    return it != buttons.end() && it->second;
+}
+
+struct InputSnapshot {
+    int tick = -1;
+    bool touch = false, key = false, held = false, buffered = false, recorded = false;
+    std::size_t queue = 0;
+
+    std::string line(char const* label) const {
+        if (tick < 0) return fmt::format("{}  -", label);
+        return fmt::format("{}  t{}  T{} K{} B{} S{} M{} Q{}", label, tick,
+            int(touch), int(key), int(held), int(buffered), int(recorded), queue);
+    }
+};
+
 struct Session {
     PlayLayer* owner = nullptr;
     Mode mode = Mode::Idle;
@@ -91,6 +112,21 @@ struct Session {
     std::vector<fw::Click> clicks;
     std::vector<fw::Input> trial;
     fw::PracticeRecorder recorder;
+    InputSnapshot deathState, restoredState, firstState, liveState;
+
+    InputSnapshot snapshot() const {
+        auto* ui = owner->m_uiLayer;
+        auto* player = owner->m_player1;
+        return {tick, ui && (ui->m_p1TouchId != -1 || ui->m_p2TouchId != -1),
+            ui && (ui->m_p1Jumping || ui->m_p2Jumping), jumpHeld(player),
+            player && player->m_jumpBuffered, recorder.held[0], owner->m_queuedButtons.size()};
+    }
+
+    std::string report() const {
+        return fmt::format("PandaWindow 1.3.1  |  P1\n{}\n{}\n{}\n{}\nT toque / K tecla / B boton\nS salto / M macro / Q cola",
+            deathState.line("Muerte"), restoredState.line("Retorno"),
+            firstState.line("Paso 1"), liveState.line("Ultimo"));
+    }
     fw::Search search;
     std::uint64_t key = 0;
     std::uint64_t replayKey = 0;
@@ -221,21 +257,8 @@ struct Session {
         markers.clear();
     }
 
-    void clearJump() {
-        auto jump = static_cast<PlayerButton>(1);
-        fw::neutralizeJump(owner->m_player1, jump);
-        fw::neutralizeJump(owner->m_player2, jump);
-        owner->m_jumping = false;
-    }
-
-    void neutralStart() {
-        // Discard GD's synthetic restore presses *and* apply the release that
-        // clearing its queue would otherwise throw away. Keep touch IDs intact.
-        owner->m_queuedButtons.clear();
-        clearJump();
-    }
-
     void resetGame() {
+        if (!scanning() && mode != Mode::Showcase) return;
         if (!testInstalled) {
             oldTest = owner->m_isTestMode;
             testInstalled = true;
@@ -251,7 +274,25 @@ struct Session {
         resetting = false;
         owner->m_useReplay = false;
         owner->m_isTestMode = true;
-        neutralStart();
+        // Playback is the only mode allowed to replace native input.
+        owner->m_queuedButtons.clear();
+        auto resetPlaybackPlayer = [](PlayerObject* player) {
+            auto jump = static_cast<PlayerButton>(1);
+            if (!player) return;
+            auto& held = player->m_holdingButtons[1];
+            if (held || player->m_jumpBuffered || player->m_statePreJump || player->m_stateJumpBuffered) {
+                player->releaseButton(jump);
+            }
+            player->m_holdingButtons[1] = false;
+            player->m_jumpBuffered = false;
+            player->m_wasJumpBuffered = false;
+            player->m_stateJumpBuffered = false;
+            player->m_statePreJump = false;
+            player->m_stateRingJump = false;
+        };
+        resetPlaybackPlayer(owner->m_player1);
+        resetPlaybackPlayer(owner->m_player2);
+        owner->m_jumping = false;
         owner->updateTestModeLabel();
     }
 
@@ -259,7 +300,6 @@ struct Session {
         restoreTestFlag();
         resetting = true;
         owner->resetLevelFromStart();
-        neutralStart();
         resetting = false;
         owner->updateTestModeLabel();
     }
@@ -306,7 +346,7 @@ struct Session {
         resetting = true;
         owner->resetLevelFromStart();
         resetting = false;
-        neutralStart();
+        deathState = restoredState = firstState = liveState = {};
         if (!owner->m_isPracticeMode) {
             say("El juego salio de practica al reiniciar. Activa practica e intentalo otra vez.");
             return;
@@ -318,22 +358,7 @@ struct Session {
         say("Grabando en practica...");
     }
 
-    std::array<bool, 2> physicalJumps() const {
-        auto* ui = owner->m_uiLayer;
-        if (!ui) return {};
-        bool a = ui->m_p1Jumping || ui->m_p1TouchId != -1;
-        bool b = ui->m_p2Jumping || ui->m_p2TouchId != -1;
-        if (primary(false)) return {a || b, false};
-        return {a, b};
-    }
-
-    void pollHolds() {
-        if (!recorder.carried[0] && !recorder.carried[1]) return;
-        auto state = physicalJumps();
-        recorder.poll(state[0], state[1]);
-    }
-
-    void resumeRecording(unsigned int commandIndex, std::array<bool, 2> carried) {
+    void resumeRecording(unsigned int commandIndex) {
         auto restored = fw::checkpointTick(commandIndex, tick);
         if (!restored) {
             conclude("El reloj del checkpoint es incompatible con la grabacion.", true);
@@ -344,9 +369,8 @@ struct Session {
         waitingRetry = false;
         if (tick == 0) replay.seed = owner->m_recordSeed;
         recorder.restore(replay.inputs, tick);
-        recorder.carried = carried;
-        neutralStart();
-        pollHolds();
+        restoredState = snapshot();
+        firstState = {};
     }
 
     void captureProof() {
@@ -630,9 +654,10 @@ struct Session {
             || (owner->m_gameState.m_isDualMode && owner->m_player2 && owner->m_player2->m_isDead);
         bool completed = (scanning() && scanReachedEnd) || owner->m_levelEndAnimationStarted || owner->m_hasCompletedLevel;
         if (mode == Mode::Record) {
+            liveState = snapshot();
             if (died) {
+                deathState = liveState;
                 waitingRetry = true;
-                neutralStart();
             } else if (tick > fw::maxTicks || replay.inputs.size() > fw::maxInputs) {
                 conclude("La macro supero el limite de grabacion.", true);
             } else {
@@ -804,20 +829,17 @@ std::optional<std::string> makeCsv(PlayLayer* play) {
 class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool playerOne) {
         auto& s = session;
-        if (static_cast<GJBaseGameLayer*>(s.owner) != this || !s.active() || s.resetting
-            || s.forwarding || button < 1 || button > 3) {
-            GJBaseGameLayer::handleButton(down, button, playerOne);
-            return;
-        }
-        if (s.mode == Mode::Record) {
-            bool dead = s.waitingRetry || m_playerDied || (m_player1 && m_player1->m_isDead)
-                || (m_gameState.m_isDualMode && m_player2 && m_player2->m_isDead);
-            bool lane = button == 1 ? s.primary(playerOne) : playerOne;
-            bool physical = button == 1 && down && s.physicalJumps()[lane ? 0 : 1];
-            if (s.recorder.observe(s.replay.inputs, s.tick, button, lane, down, dead, physical)) {
-                GJBaseGameLayer::handleButton(down, button, playerOne);
-            }
-        }
+        bool attached = static_cast<GJBaseGameLayer*>(s.owner) == this;
+        bool automated = attached && (s.scanning() || s.mode == Mode::Showcase);
+        if (automated && !s.resetting && !s.forwarding && button >= 1 && button <= 3) return;
+
+        // Native delivery is unconditional in practice, including repeats,
+        // touch-up while dead, and the restore commands generated by GD.
+        GJBaseGameLayer::handleButton(down, button, playerOne);
+        if (!attached || static_cast<GJBaseGameLayer*>(s.owner) != this || s.mode != Mode::Record
+            || s.resetting || s.waitingRetry || m_playerDied || button < 1 || button > 3) return;
+        bool lane = button == 1 ? s.primary(playerOne) : playerOne;
+        s.recorder.observe(s.replay.inputs, s.tick, button, lane, down);
     }
 
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
@@ -834,25 +856,13 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
         }
         ++s.tick;
         if (s.mode == Mode::Record) {
-            s.pollHolds();
             s.recorder.inCommands = true;
             GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
-            // Check after GD consumes its restored queue, before player physics.
-            // Do not reapply checkpoint holds in later ticks. A fresh press
-            // in this very tick has already lifted the guard for that player.
-            auto state = s.physicalJumps();
-            bool shared = s.primary(false);
-            for (int i = 0; i < (shared ? 1 : 2); ++i) {
-                if (m_queuedButtons.empty() && s.recorder.missingRelease(i, state[i])) {
-                    s.recorder.observe(s.replay.inputs, s.tick, 1, i == 0, false, false);
-                    GJBaseGameLayer::handleButton(false, 1, i == 0);
-                }
-                if (!s.recorder.awaitingPress[i]) continue;
-                auto jump = static_cast<PlayerButton>(1);
-                fw::neutralizeJump(i == 0 ? m_player1 : m_player2, jump);
-                if (shared && m_gameState.m_isDualMode) fw::neutralizeJump(m_player2, jump);
-            }
             s.recorder.inCommands = false;
+            if (s.recorder.firstAfterReset) {
+                s.recorder.afterReset(s.replay.inputs, s.tick, jumpHeld(m_player1), jumpHeld(m_player2));
+                s.firstState = s.snapshot();
+            }
             if (m_gameState.m_commandIndex != 2u * static_cast<unsigned int>(s.tick)) s.clockMismatch = true;
             return;
         }
@@ -982,10 +992,8 @@ class $modify(ShowcasePlayLayer, PlayLayer) {
         }
         if (s.mode == Mode::Record && m_isPracticeMode) {
             s.resetting = true;
-            auto carried = s.physicalJumps();
-            s.neutralStart();
             PlayLayer::resetLevel();
-            s.resumeRecording(m_gameState.m_commandIndex, carried);
+            s.resumeRecording(m_gameState.m_commandIndex);
             s.resetting = false;
             return;
         }
@@ -1008,7 +1016,6 @@ class $modify(ShowcasePlayLayer, PlayLayer) {
             if (!m_isPaused) session.detach();
             else if (session.mode == Mode::Record && !session.waitingRetry && !session.resetting) {
                 session.recorder.pause(session.replay.inputs, session.tick);
-                session.clearJump();
             }
         }
         PlayLayer::onExit();
@@ -1052,8 +1059,13 @@ private:
         bool busy = session.owner == play && session.busy();
         bool canSave = busy && session.mode == Mode::Record && !session.waitingRetry;
         if (busy) {
-            addButton(Action::Save, "Guardar tramo", {150.f, 105.f}, canSave);
-            addButton(Action::Stop, "Detener", {150.f, 58.f}, true);
+            if (session.mode == Mode::Record) {
+                addButton(Action::Save, "Guardar tramo", {150.f, 109.f}, canSave);
+                addButton(Action::Report, "Diagnostico", {150.f, 74.f}, true);
+                addButton(Action::Stop, "Detener", {150.f, 39.f}, true);
+            } else {
+                addButton(Action::Stop, "Detener", {150.f, 83.f}, true);
+            }
         } else {
             addButton(Action::Record, "Grabar practica", {78.f, 108.f}, true);
             addButton(Action::Import, "Importar", {222.f, 108.f}, true);
@@ -1079,6 +1091,10 @@ private:
     void choose(CCObject* sender) {
         if (PlayLayer::get() != m_play || !allowed(m_play)) return;
         auto action = static_cast<Action>(sender->getTag());
+        if (action == Action::Report) {
+            alert(session.report());
+            return;
+        }
         if (action == Action::Import) {
             importMacro();
             return;
