@@ -140,7 +140,7 @@ struct Session {
     }
 
     std::string report() const {
-        return fmt::format("PandaWindow 1.4.0  |  P1\n{}\n{}\n{}\n{}\nT toque / K tecla / B boton\nS salto / M macro / Q cola",
+        return fmt::format("PandaWindow 1.4.1  |  P1\n{}\n{}\n{}\n{}\nT toque / K tecla / B boton\nS salto / M macro / Q cola",
             deathState.line("Muerte"), restoredState.line("Retorno"),
             firstState.line("Paso 1"), liveState.line("Ultimo"));
     }
@@ -165,7 +165,13 @@ struct Session {
     std::vector<ScanFrame> reference;
     int anchorTick = 0, nextAnchor = 0;
     uint64_t anchorSeed = 0;
-    int restoreFailures = 0;
+    bool turbo = false;
+    fw::SimRate rate;
+    fw::AnchorRecovery recovery;
+    unsigned checkpointHits = 0;
+    char const* anchorStatus = "Inicio";
+    unsigned anchorCommand = 0;
+    double anchorDelta = 0;
     bool useAnchors = false, restoredTrial = false, retryFromStart = false;
     CCLayerColor* barTrack = nullptr;
     CCLayerColor* barFill = nullptr;
@@ -303,7 +309,11 @@ struct Session {
         releaseAnchor();
         std::vector<ScanFrame>().swap(reference);
         useAnchors = retryFromStart = false;
-        restoreFailures = nextAnchor = 0;
+        turbo = false;
+        recovery = {};
+        rate = {};
+        checkpointHits = nextAnchor = 0;
+        anchorStatus = "Inicio";
         lastScanFrame = {};
     }
 
@@ -326,25 +336,47 @@ struct Session {
 
     void planAnchor() {
         nextAnchor = 0;
-        if (!useAnchors || currentClick >= scanEnd || retryFromStart) return;
+        if (!useAnchors || currentClick >= scanEnd || retryFromStart || !recovery.ready(currentClick)) return;
         auto const& click = clicks[currentClick];
-        nextAnchor = fw::checkpointFor(replay.inputs[click.press].tick, click, options.radius, sampleEvery);
+        nextAnchor = fw::checkpointFor(replay.inputs[click.press].tick, click, options.radius, 12);
+        // Prefer a nearby reference frame without a held or buffered jump.
+        // This also works when the first click was too early for a snapshot.
+        constexpr unsigned busy = 1u | (1u << 3) | (1u << 11);
+        int limit = std::max({1, nextAnchor - 72, anchorTick});
+        for (int t = nextAnchor; t >= limit && static_cast<std::size_t>(t) <= reference.size(); --t) {
+            auto const& f = reference[t-1];
+            if (!((f.state | f.state2) & busy)) {
+                nextAnchor = t;
+                break;
+            }
+        }
     }
 
     void captureAnchor() {
-        if (!useAnchors || !nextAnchor || tick != nextAnchor || anchorTick == tick
-            || !owner->m_checkpointArray || owner->m_checkpointArray->count() || !sameFrame()) return;
+        if (!useAnchors || !nextAnchor || tick != nextAnchor || anchorTick == tick) return;
+        if (!owner->m_checkpointArray || owner->m_isPracticeMode) { anchorStatus = "Sin lista CP"; return; }
+        if (!sameFrame()) { anchorStatus = "CP: trayectoria"; return; }
         auto* checkpoint = owner->createCheckpoint();
-        if (!checkpoint || checkpoint->m_gameState.m_commandIndex != 2u * static_cast<unsigned>(tick)) return;
+        if (!checkpoint || !checkpoint->m_player1Checkpoint) { anchorStatus = "CP: captura"; return; }
+        // Normal test mode does not have to use practice's 2:1 command clock.
+        // Compare the saved native index to the live native index instead.
+        anchorCommand = owner->m_gameState.m_commandIndex;
+        if (static_cast<unsigned>(checkpoint->m_commandIndex) != anchorCommand) {
+            anchorStatus = "CP: captura reloj";
+            return;
+        }
+        anchorDelta = owner->m_extraDelta;
         anchor = checkpoint;
+        anchorStatus = "CP listo";
         anchorTick = tick;
         anchorSeed = owner->m_randomSeed;
     }
 
     bool restoreAnchor() {
         auto* list = owner->m_checkpointArray;
-        if (!useAnchors || !anchor || !list || list->count() || anchorTick < 1
-            || anchorTick > nextAnchor || anchorTick >= trialChange || owner->m_isPracticeMode) return false;
+        if (!useAnchors || !anchor || !list || anchorTick < 1
+            || anchorTick > nextAnchor || anchorTick >= trialChange || owner->m_isPracticeMode
+            || static_cast<std::size_t>(anchorTick) > reference.size()) return false;
         // Use GD's reset path for objects, collision state and triggers. Only
         // expose the snapshot to GD while resetLevel is on the stack.
         clearTimeline();
@@ -355,20 +387,33 @@ struct Session {
         list->addObject(anchor.data());
         owner->resetLevel();
         list->removeObject(anchor.data());
+        auto const& saved = reference[anchorTick - 1];
+        // Some paths only load the level start on reset in normal mode.
+        // Ask the engine to restore the retained snapshot explicitly in that case.
+        if (owner->m_player1 && !owner->m_playerDied && !owner->m_levelEndAnimationStarted &&
+            (owner->m_gameState.m_commandIndex != anchorCommand ||
+             !matches(saved.position, sample(owner, anchorTick)))) {
+            owner->loadFromCheckpoint(anchor.data());
+        }
         resetting = false;
         owner->m_useReplay = false;
         owner->m_isTestMode = true;
         owner->m_queuedButtons.clear();
         tick = anchorTick;
-        if (!owner->m_player1 || owner->m_playerDied || owner->m_levelEndAnimationStarted
-            || owner->m_gameState.m_commandIndex != 2u * static_cast<unsigned>(tick)
-            || static_cast<std::size_t>(tick) > reference.size()) return false;
-        auto const& saved = reference[tick - 1];
+        if (!owner->m_player1 || owner->m_playerDied || owner->m_levelEndAnimationStarted) {
+            anchorStatus = "CP: reinicio";
+            return false;
+        }
+        if (owner->m_gameState.m_commandIndex != anchorCommand) {
+            anchorStatus = "CP: reloj";
+            return false;
+        }
+        owner->m_extraDelta = anchorDelta;
         owner->m_player1->m_holdingButtons[1] = (saved.state & 1) != 0;
         if (owner->m_player2) owner->m_player2->m_holdingButtons[1] = (saved.state2 & 1) != 0;
         // A few transient ground flags can settle on the first physics step.
         // Check position now and the full state just before the changed input.
-        if (!matches(saved.position, sample(owner, tick))) return false;
+        if (!matches(saved.position, sample(owner, tick))) { anchorStatus = "CP: posicion"; return false; }
         runInput = fw::pastTick(trial, tick);
         proofIndex = fw::pastTick(replay.proof, tick);
         restoredTrial = true;
@@ -377,10 +422,12 @@ struct Session {
 
     void rejectAnchor() {
         releaseAnchor();
-        if (++restoreFailures >= 3) useAnchors = false;
+        recovery.reject(currentClick);
         retryFromStart = true;
+        singleStepTrials = false;
         nextAnchor = 0;
-        search = {};
+        // The rejected attempt has not reached search.observe(). Repeat
+        // precisely that offset and preserve previously verified trials.
     }
 
     void resetGame() {
@@ -592,7 +639,9 @@ struct Session {
         }
         if (!enterNormalMode()) return;
         if (action == Action::Analyze) {
+            turbo = Mod::get()->getSettingValue<bool>("turbo");
             useAnchors = Mod::get()->getSettingValue<bool>("scan-checkpoints");
+            anchorStatus = useAnchors ? "Inicio" : "CP apagados";
             if (useAnchors) reference.reserve(replay.endTick);
             planAnchor();
         }
@@ -612,6 +661,7 @@ struct Session {
             }
         }
         scanBudgetMs = static_cast<int>(Mod::get()->getSettingValue<int64_t>("scan-budget"));
+        scanBudgetMs = fw::workBudget(scanBudgetMs, turbo);
         singleStepTrials = false;
         progressSavedAt = Clock::now();
         referenceImport = false;
@@ -675,6 +725,7 @@ struct Session {
                 results[currentClick] = search.window;
                 ++progress.done;
                 retryFromStart = false;
+                singleStepTrials = false;
                 ++dirtyResults;
                 if (dirtyResults >= 4 || Clock::now() - progressSavedAt >= std::chrono::seconds(1)) {
                     flushResults();
@@ -793,20 +844,22 @@ struct Session {
     }
 
     int trialBatch() const {
-        if (mode != Mode::Trial || singleStepTrials || tick >= trialChange - 1) return 1;
-        int boundary = trialChange - 1;
-        if (proofIndex < replay.proof.size()) boundary = std::min(boundary, replay.proof[proofIndex].tick);
-        return fw::batchUntil(tick, boundary, 4);
+        if (mode != Mode::Trial || owner->m_gameState.m_timeWarp != 1.f) return 1;
+        int proof = proofIndex < replay.proof.size() ? replay.proof[proofIndex].tick : 0;
+        int input = runInput < trial.size() ? trial[runInput].tick : 0;
+        return fw::scanBatch(tick, trialChange, trialStop, replay.endTick,
+            proof, nextAnchor, input, turbo, singleStepTrials);
     }
 
     bool restartTrialSingleStep() {
         if (mode != Mode::Trial) return false;
-        if (restoredTrial && batchedThisTrial && !clockMismatch) {
+        if (restoredTrial && batchedThisTrial) {
             singleStepTrials = true;
             restartPending = true;
             return true;
         }
         if (restoredTrial) {
+            anchorStatus = "CP: desvio";
             rejectAnchor();
             restartPending = true;
             return true;
@@ -856,6 +909,7 @@ struct Session {
                     if (!completed && tick == nextAnchor) captureAnchor();
                 } else {
                     useAnchors = false;
+                    anchorStatus = "CP: referencia";
                     releaseAnchor();
                 }
             }
@@ -863,8 +917,12 @@ struct Session {
         } else if (mode == Mode::Trial) {
             if (unmodifiedPrefix && !died && !completed && useAnchors) {
                 if (tick == nextAnchor) captureAnchor();
-                if (tick == trialChange - 1 && (restoredTrial || batchedThisTrial) && !sameFrame()) {
-                    if (restartTrialSingleStep()) return;
+                if (tick == trialChange - 1 && (restoredTrial || batchedThisTrial)) {
+                    if (!sameFrame()) {
+                        if (restartTrialSingleStep()) return;
+                    } else if (restoredTrial) {
+                        recovery.verified();
+                    }
                 }
             }
             if ((died || completed) && unmodifiedPrefix) {
@@ -873,6 +931,7 @@ struct Session {
                 return;
             }
             if (died || completed || tick >= trialStop) {
+                if (restoredTrial) ++checkpointHits;
                 search.observe(!died && tick >= trialPress && (completed || !finishByCompletion));
                 // Reset only after returning from the engine's update call.
                 restartPending = true;
@@ -931,13 +990,16 @@ struct Session {
                 barFill->setPosition({x0, y0});
                 barTrack->setContentSize({width, 5.f});
                 barFill->setContentSize({width * fraction, 5.f});
-                std::string detail = "Pausa para detener";
+                auto speed = rate.factor > 0 ? fmt::format("{:.1f}x", rate.factor) : std::string("...");
+                auto label = turbo ? "Turbo" : "Medicion";
+                std::string detail = fmt::format("{} {}  |  Pausa para detener", label, speed);
                 if (!verifying) {
                     auto seconds = progress.remaining();
                     std::string eta = seconds ? fmt::format("Aprox. {}:{:02}", *seconds / 60, *seconds % 60)
                                               : "Estimando tiempo";
-                    detail = fmt::format("{}  |  {}  |  Pausa para detener", restoredTrial ? "Desde checkpoint" :
-                        "Desde inicio", eta);
+                    auto source = restoredTrial ? "Checkpoint" : anchorStatus;
+                    detail = fmt::format("{} {}  |  {}  |  {}  |  CP OK {}",
+                        label, speed, eta, source, checkpointHits);
                 }
                 scanDetail->setString(detail.c_str());
                 scanDetail->setScale(std::min(.34f, width / std::max(1.f, scanDetail->getContentSize().width)));
@@ -1043,6 +1105,11 @@ std::optional<std::string> makeCsv(PlayLayer* play) {
 }
 
 class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
+    void updateAudioVisualizer() {
+        if (static_cast<GJBaseGameLayer*>(session.owner) == this && session.turbo && session.scanning()) return;
+        GJBaseGameLayer::updateAudioVisualizer();
+    }
+
     void handleButton(bool down, int button, bool playerOne) {
         auto& s = session;
         bool attached = static_cast<GJBaseGameLayer*>(s.owner) == this;
@@ -1102,9 +1169,12 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
         }
         if (s.owner->m_isPaused) return;
         auto startFrame = Clock::now();
-        if (s.mode == Mode::Trial) {
-            if (s.lastScanFrame != Clock::time_point{})
-                s.progress.seconds += std::chrono::duration<double>(startFrame - s.lastScanFrame).count();
+        if (s.scanning()) {
+            if (s.lastScanFrame != Clock::time_point{}) {
+                auto elapsed = std::chrono::duration<double>(startFrame - s.lastScanFrame).count();
+                if (s.mode == Mode::Trial) s.progress.seconds += elapsed;
+                s.rate.advance(elapsed);
+            }
             s.lastScanFrame = startFrame;
         }
         if (s.request) {
@@ -1165,7 +1235,8 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
         auto deadline = startFrame + std::chrono::milliseconds(s.scanBudgetMs);
         int extraTrials = 0;
         auto initialMode = s.mode;
-        for (int i = 0; i < (fast ? 1024 : 24); ++i) {
+        int limit = fast ? (s.turbo ? 8192 : 1024) : 24;
+        for (int i = 0; i < limit; ++i) {
             if (fast && i > 0 && Clock::now() >= deadline) break;
             if (!fast) {
                 if (s.accumulator + 1e-7 < stepTime) break;
@@ -1176,9 +1247,11 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
             s.batchedThisTrial |= steps > 1;
             GJBaseGameLayer::update(static_cast<float>(stepTime * steps));
             if (static_cast<GJBaseGameLayer*>(s.owner) != this) return;
+            if (fast) s.rate.account(previousTick, s.tick);
             s.stepsWithoutTick = s.tick == previousTick ? s.stepsWithoutTick + 1 : 0;
             if (s.stepsWithoutTick >= 2 * fw::ticksPerSecond) {
                 if (s.restoredTrial) {
+                    s.anchorStatus = "CP: detenido";
                     s.rejectAnchor();
                     s.restartPending = true;
                     break;
@@ -1191,7 +1264,7 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
             if (s.mode != initialMode || s.waitingRetry || s.owner->m_isPaused) break;
             if (s.restartPending) {
                 // Reuse spare frame time, with a cap on costly native resets.
-                if (s.mode != Mode::Trial || extraTrials >= 2 || Clock::now() >= deadline) break;
+                if (s.mode != Mode::Trial || extraTrials >= (s.turbo ? 8 : 2) || Clock::now() >= deadline) break;
                 ++extraTrials;
                 s.restartPending = false;
                 s.beginTrial();
@@ -1203,6 +1276,11 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
 };
 
 class $modify(ShowcasePlayLayer, PlayLayer) {
+    void updateProgressbar() {
+        if (session.owner == this && session.turbo && session.scanning()) return;
+        PlayLayer::updateProgressbar();
+    }
+
     // Trials can finish several times in a second. Starting GD's normal end
     // sequence here leaves callbacks alive in the next attempt.
     void playEndAnimationToPos(CCPoint position) {

@@ -2,12 +2,13 @@
 
 Mod de **Geode 6.1.0** para **Geometry Dash 2.2091**. Graba niveles clásicos en práctica, prueba los márgenes de sus pulsaciones y reproduce la ruta en modo normal con círculos numerados, estela y un contador por rangos.
 
-## Medición acelerada en la versión 1.4.0
+## Medición acelerada en la versión 1.4.1
 
-- **Medir** verifica la macro una vez y mantiene un checkpoint temporal antes de las variantes del clic. Reutiliza el tramo común y comprueba la trayectoria antes del cambio. Si el estado recuperado difiere, vuelve a probar desde el inicio. Al detectar tres fallos de restauración se desactiva la aceleración para esa medición. Puedes desactivar **Acelerar con checkpoints internos** en los ajustes.
-- La barra muestra los clics terminados del rango elegido, incluidos los ya guardados. El tiempo aproximado se calcula tras tres clics nuevos y excluye las pausas. **Desde checkpoint** indica que se está reutilizando un tramo. **Desde inicio** aparece al principio del nivel o durante una prueba completa.
-- El progreso se guarda cada cuatro clics o cuando se completa un clic y ha pasado un segundo. También se guarda al pausar, detener o salir. Para seguir, abre el mismo nivel y pulsa **Medir** con la misma macro y ajustes de medición. Las ventanas anteriores de la versión 1.3.1 siguen siendo compatibles. Si todo el rango ya está medido, puedes pasar a **Showcase**.
-- Se dedican por defecto 5 ms por cuadro a la simulación. Ajusta **Tiempo de medicion por cuadro** si prefieres reducir la carga. El límite se comprueba entre pasos, así que una operación individual puede tardar más. Los checkpoints internos se descartan al terminar y no se usan al grabar.
+- **Turbo al medir** viene activado. Solo durante **Medir**, el mod dedica más tiempo por cuadro a simular el nivel y agrupa pasos de física entre eventos. Conserva la rejilla de 240 ticks por segundo. La práctica y el Showcase mantienen su velocidad habitual.
+- **Turbo 6.0x**, por ejemplo, significa que el juego simuló seis segundos por cada segundo real durante la última muestra. Cada clic requiere varias pruebas. El tiempo total depende del nivel, del celular y de cuánto recorrido se pueda reutilizar.
+- **CP OK** cuenta las pruebas terminadas desde un checkpoint interno. **Inicio** puede aparecer en los primeros clics. Si falla un checkpoint, el panel indica el motivo, se repite la variante pendiente desde el inicio y se prueban otros puntos más adelante. **Acelerar con checkpoints internos** controla esta función.
+- La barra cuenta los clics terminados, incluidos los ya guardados. El tiempo aproximado aparece tras tres clics nuevos y excluye las pausas. El mod guarda el progreso cada cuatro clics o al terminar un clic tras un segundo, y también al pausar, detener o salir. Para continuar, pulsa **Medir** con la misma macro, radio, horizonte y ajustes de soltada y medición rápida. Puedes cambiar Turbo y conservar los resultados anteriores.
+- Si el celular se calienta o la pausa tarda en responder, reduce **Tiempo de medicion por cuadro** o desactiva Turbo. Con Turbo el presupuesto base se multiplica por cuatro hasta un máximo de 24 ms, con 20 ms por defecto. El límite se comprueba entre operaciones y un reinicio puede tardar más. Para parar usa **Pausa → Frame Windows → Detener**.
 
 ## Grabación y reproducción
 

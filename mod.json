@@ -6,7 +6,7 @@
   },
   "id": "lukas.frame-window-showcase",
   "name": "Frame Window Showcase",
-  "version": "v1.4.0",
+  "version": "v1.4.1",
   "developer": "Lukas",
   "description": "Record a classic level in Practice, then measure and show click windows in one continuous replay.",
   "resources": {
@@ -64,10 +64,16 @@
       "description": "Termina cada prueba cuando confirma 11 ticks validos. Desactiva para medir todo el radio.",
       "default": true
     },
+    "turbo": {
+      "type": "bool",
+      "name": "Turbo al medir",
+      "description": "Simula mas pasos por cuadro, solo en Medir. Puede aumentar el consumo y reducir los FPS del panel. La velocidad real aparece en pantalla.",
+      "default": true
+    },
     "scan-budget": {
       "type": "int",
       "name": "Tiempo de medicion por cuadro (ms)",
-      "description": "Menos tiempo reduce la carga de cada cuadro. Mas tiempo acelera la medicion.",
+      "description": "Presupuesto base por cuadro. Turbo lo multiplica por cuatro, hasta 24 ms. Baja este valor para reducir la carga.",
       "default": 5,
       "min": 1,
       "max": 8

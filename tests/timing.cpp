@@ -165,6 +165,48 @@ int main() {
     assert(batchUntil(58, 60, 4) == 2);
     assert(batchUntil(60, 60, 4) == 1);
 
+    assert(workBudget(5, false) == 5 && workBudget(5, true) == 20);
+    assert(workBudget(1, true) == 4 && workBudget(8, true) == 24);
+    SimRate rate;
+    rate.account(0, 240);
+    rate.advance(.25);
+    assert(rate.factor == 0);
+    rate.account(240, 0);
+    rate.account(3000, 3240);
+    rate.advance(.25);
+    assert(rate.factor == 4.0);
+    rate.advance(.5);
+    assert(rate.factor == 0);
+    AnchorRecovery retry;
+    assert(retry.ready(0));
+    retry.reject(0);
+    assert(!retry.ready(0) && retry.ready(1));
+    retry.reject(1);
+    retry.reject(2);
+    assert(!retry.ready(5) && retry.ready(6));
+    retry.verified();
+    retry.reject(6);
+    assert(retry.ready(7));
+    Search pending;
+    assert(pending.next(wide, 12, true) == -1);
+    pending.observe(true);
+    assert(pending.next(wide, 12, true) == -2);
+    assert(pending.next(wide, 12, true) == -2 && pending.window.early == 1);
+
+    for (bool turbo : {true, false}) {
+        assert(scanBatch(0, 80, 200, 300, 60, 48, 30, turbo, false) == (turbo ? 12 : 4));
+        assert(scanBatch(0, 80, 200, 300, 60, 48, 30, turbo, true) == 1);
+        for (int t = 0; t < 200; ++t) {
+            int n = scanBatch(t, 80, 200, 300, 60, 48, t < 30 ? 30 : 123, turbo, false);
+            assert(n >= 1 && n <= (turbo ? 12 : 4));
+            for (int boundary : {29, 30, 48, 60, 79, 80, 122, 123, 196, 200})
+                if (t < boundary) assert(t + n <= boundary);
+            if ((t >= 79 && t <= 82) || t >= 196 || (!turbo && t >= 79)) assert(n == 1);
+        }
+    }
+    assert(scanBatch(130, 80, 200, 300, 60, 48, 0, true, false) == 4);
+    assert(scanBatch(130, 80, 200, 139, 60, 48, 0, true, false) == 1);
+
     ScanProgress progress;
     progress.start(169, 20);
     assert(!progress.remaining());
