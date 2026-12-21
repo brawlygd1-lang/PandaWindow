@@ -6,7 +6,7 @@
   },
   "id": "lukas.frame-window-showcase",
   "name": "Frame Window Showcase",
-  "version": "v1.3.1",
+  "version": "v1.4.0",
   "developer": "Lukas",
   "description": "Record a classic level in Practice, then measure and show click windows in one continuous replay.",
   "resources": {
@@ -68,7 +68,7 @@
       "type": "int",
       "name": "Tiempo de medicion por cuadro (ms)",
       "description": "Menos tiempo reduce la carga de cada cuadro. Mas tiempo acelera la medicion.",
-      "default": 3,
+      "default": 5,
       "min": 1,
       "max": 8
     },
@@ -97,6 +97,12 @@
       "type": "bool",
       "name": "Marcar el despegue del cubo",
       "description": "En saltos anticipados, espera el despegue para dibujar el circulo y reproducir el tono. Apaga para marcar el instante del click.",
+      "default": true
+    },
+    "scan-checkpoints": {
+      "type": "bool",
+      "name": "Acelerar con checkpoints internos",
+      "description": "Reutiliza el recorrido previo al click y verifica la trayectoria. Desactiva para probar cada variante desde cero.",
       "default": true
     }
   }

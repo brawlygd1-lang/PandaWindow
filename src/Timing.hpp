@@ -110,18 +110,33 @@ inline std::vector<Click> findClicks(std::vector<Input> const& inputs, int endTi
     return clicks;
 }
 
-inline std::vector<Input> trialInputs(std::vector<Input> const& original, Click const& click, int offset) {
-    auto changed = original;
+inline void prepareTrial(std::vector<Input>& changed, std::vector<Input> const& original,
+    Click const& click, int offset) {
     if (offset < click.earliest || offset > click.latest) {
-        return {};
+        changed.clear();
+        return;
     }
+    changed.assign(original.begin(), original.end());
     changed[click.press].tick += offset;
     if (click.release) {
         changed[*click.release].tick += offset;
     }
-    std::stable_sort(changed.begin(), changed.end(), [](auto const& a, auto const& b) {
+    // Only events between the original and moved ticks can change order.
+    int low = original[click.press].tick + std::min(0, offset);
+    int high = original[click.release.value_or(click.press)].tick + std::max(0, offset);
+    auto begin = std::lower_bound(original.begin(), original.end(), low,
+        [](Input const& event, int t) { return event.tick < t; });
+    auto end = std::upper_bound(begin, original.end(), high,
+        [](int t, Input const& event) { return t < event.tick; });
+    std::stable_sort(changed.begin() + (begin - original.begin()),
+        changed.begin() + (end - original.begin()), [](auto const& a, auto const& b) {
         return a.tick < b.tick;
     });
+}
+
+inline std::vector<Input> trialInputs(std::vector<Input> const& original, Click const& click, int offset) {
+    std::vector<Input> changed;
+    prepareTrial(changed, original, click, offset);
     return changed;
 }
 

@@ -1,5 +1,6 @@
 #include "../src/Practice.hpp"
 #include "../src/Cues.hpp"
+#include "../src/Scan.hpp"
 
 
 #include <cassert>
@@ -163,4 +164,58 @@ int main() {
     assert(batchUntil(56, 60, 4) == 4);
     assert(batchUntil(58, 60, 4) == 2);
     assert(batchUntil(60, 60, 4) == 1);
+
+    ScanProgress progress;
+    progress.start(169, 20);
+    assert(!progress.remaining());
+    progress.done += 3;
+    progress.seconds = 6.;
+    assert(progress.remaining() == 292);
+    assert(progress.fraction() > .13f && progress.fraction() < .14f);
+    progress.start(10, 10);
+    assert(progress.remaining() == 0 && progress.fraction() == 1.f);
+    progress.start(9, 4);
+    assert(!progress.remaining() && progress.seconds == 0);
+
+    // Checkpoint is strictly before even the earliest legal move.
+    for (int press = 1; press <= 14400; ++press) {
+        Click c{0, std::nullopt, -std::min(press-1, 60), 60};
+        for (int radius : {1, 12, 60}) {
+            int at = checkpointFor(press, c, radius, 60);
+            assert(at >= 0 && at % 60 == 0);
+            assert(at == 0 || at + 8 < press + std::max(-radius, c.earliest));
+        }
+    }
+    assert(pastTick(macro, 3) == 0 && pastTick(macro, 7) == 3);
+    assert(pastTick(macro, 20) == macro.size());
+    // Local reordering must match the old stable full sort, including
+    // simultaneous presses, two-player overlaps and shifted releases.
+    std::vector<Input> pattern;
+    for (int i = 0; i < 20; ++i) {
+        int t = 20 + 30*i;
+        pattern.push_back({t, 1, true, true});
+        pattern.push_back({t, 1, false, true});
+        pattern.push_back({t+2, 1, false, false});
+        pattern.push_back({t+8, 1, true, false});
+    }
+    std::vector<Input> fast;
+    for (bool move : {false, true}) {
+        for (auto const& c : findClicks(pattern, 640, move)) {
+            for (int d = c.earliest; d <= c.latest; ++d) {
+                auto expected = pattern;
+                expected[c.press].tick += d;
+                if (c.release) expected[*c.release].tick += d;
+                std::stable_sort(expected.begin(), expected.end(),
+                    [](auto const& a, auto const& b){ return a.tick < b.tick; });
+                prepareTrial(fast, pattern, c, d);
+                assert(fast.size() == expected.size());
+                for (std::size_t i=0; i<fast.size(); ++i) {
+                    assert(fast[i].tick == expected[i].tick && channel(fast[i]) == channel(expected[i]));
+                    assert(fast[i].down == expected[i].down);
+                }
+                int anchor = checkpointFor(pattern[c.press].tick, c, 60, 60);
+                assert(pastTick(fast, anchor) == pastTick(pattern, anchor));
+            }
+        }
+    }
 }

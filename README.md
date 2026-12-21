@@ -2,7 +2,14 @@
 
 Mod de **Geode 6.1.0** para **Geometry Dash 2.2091**. Graba niveles clásicos en práctica, prueba los márgenes de sus pulsaciones y reproduce la ruta en modo normal con círculos numerados, estela y un contador por rangos.
 
-## Cambios de la versión 1.3.1
+## Medición acelerada en la versión 1.4.0
+
+- **Medir** verifica la macro una vez y mantiene un checkpoint temporal antes de las variantes del clic. Reutiliza el tramo común y comprueba la trayectoria antes del cambio. Si el estado recuperado difiere, vuelve a probar desde el inicio. Al detectar tres fallos de restauración se desactiva la aceleración para esa medición. Puedes desactivar **Acelerar con checkpoints internos** en los ajustes.
+- La barra muestra los clics terminados del rango elegido, incluidos los ya guardados. El tiempo aproximado se calcula tras tres clics nuevos y excluye las pausas. **Desde checkpoint** indica que se está reutilizando un tramo. **Desde inicio** aparece al principio del nivel o durante una prueba completa.
+- El progreso se guarda cada cuatro clics o cuando se completa un clic y ha pasado un segundo. También se guarda al pausar, detener o salir. Para seguir, abre el mismo nivel y pulsa **Medir** con la misma macro y ajustes de medición. Las ventanas anteriores de la versión 1.3.1 siguen siendo compatibles. Si todo el rango ya está medido, puedes pasar a **Showcase**.
+- Se dedican por defecto 5 ms por cuadro a la simulación. Ajusta **Tiempo de medicion por cuadro** si prefieres reducir la carga. El límite se comprueba entre pasos, así que una operación individual puede tardar más. Los checkpoints internos se descartan al terminar y no se usan al grabar.
+
+## Grabación y reproducción
 
 - Grabación pasiva en práctica. El juego procesa cada toque y cada suelta, incluso al morir. Al cargar el checkpoint, el mod conserva la cola de controles de Geometry Dash y rebobina únicamente el historial de la macro.
 - Durante una grabación puedes abrir **Pausa → Frame Windows → Diagnostico**. Se muestran la muerte, la vuelta al checkpoint, el primer paso de física y el último cuadro de juego. T indica un toque activo, K una tecla de salto, B el botón de P1, S el salto pendiente, M la pulsación registrada y Q el número de órdenes en cola. El panel es local y no guarda coordenadas.
