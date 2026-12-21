@@ -149,7 +149,7 @@ struct Session {
 
     bool scanning() const { return mode == Mode::Baseline || mode == Mode::Trial; }
 
-    bool busy() const { return active() || request.has_value() || imported.has_value(); }
+    bool busy() const { return active() || restartPending || request.has_value() || imported.has_value(); }
 
     void attach(PlayLayer* play) {
         if (owner == play) return;
@@ -913,7 +913,13 @@ class $modify(ShowcasePlayLayer, PlayLayer) {
 
     void onExit() {
         // PlayLayer invokes onExit when it opens the pause overlay too.
-        if (session.owner == this && !m_isPaused) session.detach();
+        if (session.owner == this) {
+            if (!m_isPaused) session.detach();
+            else if (session.mode == Mode::Record && !session.waitingRetry && !session.resetting) {
+                session.recorder.pause(session.replay.inputs, session.tick);
+                session.clearJump();
+            }
+        }
         PlayLayer::onExit();
     }
 

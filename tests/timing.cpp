@@ -115,6 +115,17 @@ int main() {
     }
     recorder.restore(route, 0);
     assert(route.empty() && !recorder.held[0] && !recorder.held[3]);
+    // Pause flushes an event for the next tick, then releases both players.
+    recorder.observe(route, 2, 1, true, true, false);
+    recorder.observe(route, 2, 1, false, true, false);
+    recorder.pause(route, 2);
+    recorder.pause(route, 2);
+    assert(route.size() == 4 && !route[2].down && !route[3].down);
+    assert(route[2].playerOne && !route[3].playerOne && validInputs(route, 3));
+    recorder.observe(route, 3, 1, true, true, false);
+    assert(route.size() == 5 && route.back().down);
+    recorder.restore(route, 1);
+    assert(route.empty());
     Player checkpoint;
     checkpoint.m_holdingButtons[1] = false;
     neutralizeJump(&checkpoint, 1);

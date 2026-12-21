@@ -14,6 +14,15 @@ struct PracticeRecorder {
         *this = {};
     }
 
+    // Pause drains the game's pending events, then releases the players
+    // directly, without going through GJBaseGameLayer::handleButton.
+    void pause(std::vector<Input>& inputs, int tick) {
+        for (int i = 0; i < 6; ++i) {
+            if (held[i]) inputs.push_back({tick + 1, i % 3 + 1, i < 3, false});
+        }
+        held.fill(false);
+    }
+
     bool observe(std::vector<Input>& inputs, int tick, int button, bool p1, bool down, bool dead) {
         if (dead) return !down; // Keep native key-up and touch-up working during death.
         Input event{tick + (inCommands ? 0 : 1), button, p1, down};
