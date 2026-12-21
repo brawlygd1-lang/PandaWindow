@@ -6,6 +6,7 @@
 
 #include "Replay.hpp"
 #include "Practice.hpp"
+#include "Cues.hpp"
 
 #include <array>
 #include <chrono>
@@ -129,7 +130,9 @@ struct Session {
     bool singleStepTrials = false;
     bool batchedThisTrial = false;
     bool hasMeasurements = false;
-    std::string windowSound;
+    bool alignJumps = true;
+    std::array<std::string, 8> sounds{};
+    std::array<fw::JumpCue, 2> cues{};
 
     CCNode* hud = nullptr;
     CCLayerColor* scanBackdrop = nullptr;
@@ -194,7 +197,10 @@ struct Session {
             counts[i] = label({12.f, size.height - 56.f - 14.f * static_cast<float>(7 - i)}, 0.36f);
             counts[i]->setColor(colors[i]);
         }
-        for (auto*& node : markerText) node = label({}, 0.31f);
+        for (auto*& node : markerText) {
+            node = label({}, 0.31f);
+            node->setAnchorPoint({0.5f, 0.5f});
+        }
         renderedTotals.fill(-1);
     }
 
@@ -205,6 +211,7 @@ struct Session {
         runInput = 0;
         proofIndex = 0;
         displayClick = 0;
+        cues = {};
         clockMismatch = false;
         recorder = {};
         scanReachedEnd = false;
@@ -311,7 +318,22 @@ struct Session {
         say("Grabando en practica...");
     }
 
-    void resumeRecording(unsigned int commandIndex) {
+    std::array<bool, 2> physicalJumps() const {
+        auto* ui = owner->m_uiLayer;
+        if (!ui) return {};
+        bool a = ui->m_p1Jumping || ui->m_p1TouchId != -1;
+        bool b = ui->m_p2Jumping || ui->m_p2TouchId != -1;
+        if (primary(false)) return {a || b, false};
+        return {a, b};
+    }
+
+    void pollHolds() {
+        if (!recorder.carried[0] && !recorder.carried[1]) return;
+        auto state = physicalJumps();
+        recorder.poll(state[0], state[1]);
+    }
+
+    void resumeRecording(unsigned int commandIndex, std::array<bool, 2> carried) {
         auto restored = fw::checkpointTick(commandIndex, tick);
         if (!restored) {
             conclude("El reloj del checkpoint es incompatible con la grabacion.", true);
@@ -322,7 +344,9 @@ struct Session {
         waitingRetry = false;
         if (tick == 0) replay.seed = owner->m_recordSeed;
         recorder.restore(replay.inputs, tick);
+        recorder.carried = carried;
         neutralStart();
+        pollHolds();
     }
 
     void captureProof() {
@@ -412,9 +436,14 @@ struct Session {
         hasMeasurements = std::any_of(results.begin(), results.end(), [](auto const& window) {
             return window.has_value();
         });
-        windowSound.clear();
-        if (hasMeasurements && Mod::get()->getSettingValue<bool>("window-sound")) {
-            windowSound = (Mod::get()->getResourcesDir() / "frame-window.wav").string();
+        alignJumps = Mod::get()->getSettingValue<bool>("align-jumps");
+        sounds = {};
+        if (action == Action::Showcase && hasMeasurements && Mod::get()->getSettingValue<bool>("window-sound")) {
+            auto dir = Mod::get()->getResourcesDir();
+            for (std::size_t i = 0; i < sounds.size(); ++i) {
+                sounds[i] = (dir / fmt::format("window-{}.wav", i)).string();
+                FMODAudioEngine::sharedEngine()->preloadEffect(sounds[i]);
+            }
         }
         scanBudgetMs = static_cast<int>(Mod::get()->getSettingValue<int64_t>("scan-budget"));
         singleStepTrials = false;
@@ -520,14 +549,61 @@ struct Session {
         beginTrial();
     }
 
-    void showClick(fw::Click const& click, std::optional<fw::Window> const& result) {
-        if (!result) return;
-        auto const& input = replay.inputs[click.press];
-        auto* player = input.playerOne ? owner->m_player1 : owner->m_player2;
-        if (!player) return;
-        markers.push_back({tick, player->getPosition(), *result});
-        ++totals[fw::bucket(result->width())];
-        if (!windowSound.empty()) FMODAudioEngine::sharedEngine()->playEffect(windowSound);
+    bool primary(bool rawP1) const {
+        return fw::primaryLane(rawP1, owner->m_levelSettings && owner->m_levelSettings->m_twoPlayerMode,
+            owner->m_gameState.m_isDualMode && owner->m_player2);
+    }
+
+    // Store points in level space. Both the trail and all markers then use
+    // the same camera transform, even if P2 has a different parent.
+    CCPoint levelPoint(PlayerObject* player) const {
+        auto* parent = player->getParent();
+        auto pos = player->getPosition();
+        if (!parent || !owner->m_objectLayer || parent == owner->m_objectLayer) return pos;
+        return owner->m_objectLayer->convertToNodeSpace(parent->convertToWorldSpace(pos));
+    }
+
+    fw::Pose pose(PlayerObject* player) const {
+        auto pt = levelPoint(player);
+        bool cube = !player->m_isRobot && !player->m_isShip && !player->m_isDart && !player->m_isBird
+            && !player->m_isBall && !player->m_isSpider && !player->m_isSwing && !player->m_isDashing;
+        return {pt.x, pt.y, player->m_lastJumpTime, cube && !player->m_isOnGround,
+            player->m_isRising, player->m_ringJumpedSincePress};
+    }
+
+    void reveal(std::optional<fw::Cue> const& cue) {
+        if (!cue) return;
+        auto band = fw::bucket(cue->window.width());
+        markers.push_back({tick, {cue->start.x, cue->start.y}, cue->window});
+        ++totals[band];
+        if (!sounds[band].empty()) FMODAudioEngine::sharedEngine()->playEffect(sounds[band]);
+    }
+
+    void onShowcaseInput(std::size_t index, fw::Input const& input) {
+        if (!hasMeasurements || input.button != 1) return;
+        bool p1 = primary(input.playerOne);
+        auto& lane = cues[p1 ? 0 : 1];
+        if (!input.down) {
+            lane.released = true;
+            return;
+        }
+        reveal(lane.finish());
+        if (displayClick >= clicks.size() || clicks[displayClick].press != index) return;
+        auto const& result = results[displayClick++];
+        auto* player = p1 ? owner->m_player1 : owner->m_player2;
+        if (!result || !player) return;
+        auto at = pose(player);
+        reveal(lane.press({tick, at, *result}, alignJumps));
+    }
+
+    void finishStepCues(bool end) {
+        for (int i = 0; i < 2; ++i) {
+            auto& lane = cues[i];
+            if (!lane.pending) continue;
+            auto* player = i == 0 ? owner->m_player1 : owner->m_player2;
+            if (!player || (i && primary(false))) reveal(lane.finish());
+            else reveal(lane.step(tick, pose(player), end));
+        }
     }
 
     int trialBatch() const {
@@ -597,12 +673,9 @@ struct Session {
                 conclude(fmt::format("La reproduccion fallo en el tick {}.", tick), true);
                 return;
             }
-            while (displayClick < clicks.size() && replay.inputs[clicks[displayClick].press].tick <= tick) {
-                showClick(clicks[displayClick], results[displayClick]);
-                ++displayClick;
-            }
+            finishStepCues(completed || tick >= endLimit);
             if (hasMeasurements && trailEnabled && tick % 3 == 0 && (trail.empty() || trail.back().tick < tick)) {
-                trail.push_back({tick, owner->m_player1->getPosition()});
+                trail.push_back({tick, levelPoint(owner->m_player1)});
             }
             if (completed || tick >= endLimit) {
                 conclude(hasMeasurements ? "" : "Vista previa terminada. Pausa para medir.", false);
@@ -662,7 +735,8 @@ struct Session {
         }
         for (auto* node : markerText) node->setVisible(false);
         if (!visible || !owner->m_player1) return;
-        auto* parent = owner->m_player1->getParent();
+        CCNode* parent = owner->m_objectLayer;
+        if (!parent) parent = owner->m_player1->getParent();
         if (!parent) return;
         while (!trail.empty() && tick - trail.front().tick > 190) trail.pop_front();
         while (!markers.empty() && tick - markers.front().tick > 240) markers.pop_front();
@@ -681,20 +755,22 @@ struct Session {
         std::size_t markerIndex = 0;
         for (auto it = markers.rbegin(); it != markers.rend() && markerIndex < markerText.size(); ++it) {
             auto pt = screen(it->position);
-            if (pt.x < -15.f || pt.y < -15.f || pt.x > size.width + 15.f || pt.y > size.height + 15.f) continue;
+            if (pt.x < -22.f || pt.y < -22.f || pt.x > size.width + 22.f || pt.y > size.height + 22.f) continue;
             auto color = colors[fw::bucket(it->window.width())];
-            constexpr float tau = 6.283185307f;
-            for (int i = 0; i < 18; ++i) {
-                float a = tau * i / 18, b = tau * (i + 1) / 18;
-                CCPoint from{pt.x + 7.f * std::cos(a), pt.y + 7.f * std::sin(a)};
-                CCPoint to{pt.x + 7.f * std::cos(b), pt.y + 7.f * std::sin(b)};
-                draw->drawSegment(from, to, 2.4f, {0.06f, 0.08f, 0.12f, 0.9f});
-                draw->drawSegment(from, to, 1.15f, rgba(color));
-            }
+            float age = static_cast<float>(tick - it->tick);
+            float opacity = std::clamp((240.f - age) / 50.f, 0.f, 1.f);
+            float pulse = std::max(0.f, 1.f - age / 32.f);
+            float radius = 10.f + 4.f * pulse;
+            draw->drawDot(pt, radius + 1.4f, {0.02f, 0.03f, 0.07f, opacity * 0.92f});
+            draw->drawDot(pt, radius, rgba(color, opacity));
+            draw->drawDot(pt, radius - 1.65f, {0.035f, 0.05f, 0.085f, opacity});
             auto* node = markerText[markerIndex++];
             node->setColor(color);
-            node->setString(fmt::format("{}{}", it->window.width(), it->window.capped() ? "+" : "").c_str());
-            node->setPosition({pt.x + 10.f, pt.y + 3.f});
+            node->setOpacity(static_cast<GLubyte>(255.f * opacity));
+            auto value = fmt::format("{}{}", it->window.width(), it->window.capped() ? "+" : "");
+            if (value != node->getString()) node->setString(value.c_str());
+            node->setScale(std::min(0.32f, 14.f / std::max(1.f, node->getContentSize().width)));
+            node->setPosition(pt);
             node->setVisible(true);
         }
     }
@@ -736,7 +812,9 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
         if (s.mode == Mode::Record) {
             bool dead = s.waitingRetry || m_playerDied || (m_player1 && m_player1->m_isDead)
                 || (m_gameState.m_isDualMode && m_player2 && m_player2->m_isDead);
-            if (s.recorder.observe(s.replay.inputs, s.tick, button, playerOne, down, dead)) {
+            bool lane = button == 1 ? s.primary(playerOne) : playerOne;
+            bool physical = button == 1 && down && s.physicalJumps()[lane ? 0 : 1];
+            if (s.recorder.observe(s.replay.inputs, s.tick, button, lane, down, dead, physical)) {
                 GJBaseGameLayer::handleButton(down, button, playerOne);
             }
         }
@@ -756,14 +834,24 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
         }
         ++s.tick;
         if (s.mode == Mode::Record) {
-            if (s.recorder.firstStep) {
-                s.recorder.firstStep = false;
-                // A real input received before this step must survive. The game's
-                // queued inputs for this new attempt are still consumed below.
-                if (!s.recorder.held[0] && !s.recorder.held[3]) s.clearJump();
-            }
+            s.pollHolds();
             s.recorder.inCommands = true;
             GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+            // Check after GD consumes its restored queue, before player physics.
+            // Do not reapply checkpoint holds in later ticks. A fresh press
+            // in this very tick has already lifted the guard for that player.
+            auto state = s.physicalJumps();
+            bool shared = s.primary(false);
+            for (int i = 0; i < (shared ? 1 : 2); ++i) {
+                if (m_queuedButtons.empty() && s.recorder.missingRelease(i, state[i])) {
+                    s.recorder.observe(s.replay.inputs, s.tick, 1, i == 0, false, false);
+                    GJBaseGameLayer::handleButton(false, 1, i == 0);
+                }
+                if (!s.recorder.awaitingPress[i]) continue;
+                auto jump = static_cast<PlayerButton>(1);
+                fw::neutralizeJump(i == 0 ? m_player1 : m_player2, jump);
+                if (shared && m_gameState.m_isDualMode) fw::neutralizeJump(m_player2, jump);
+            }
             s.recorder.inCommands = false;
             if (m_gameState.m_commandIndex != 2u * static_cast<unsigned int>(s.tick)) s.clockMismatch = true;
             return;
@@ -772,7 +860,9 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
         s.forwarding = true;
         auto const& inputs = s.mode == Mode::Trial ? s.trial : s.replay.inputs;
         while (s.runInput < inputs.size() && inputs[s.runInput].tick == s.tick) {
-            auto const& input = inputs[s.runInput++];
+            auto index = s.runInput++;
+            auto const& input = inputs[index];
+            if (s.mode == Mode::Showcase) s.onShowcaseInput(index, input);
             GJBaseGameLayer::handleButton(input.down, input.button, input.playerOne);
         }
         s.forwarding = false;
@@ -892,9 +982,10 @@ class $modify(ShowcasePlayLayer, PlayLayer) {
         }
         if (s.mode == Mode::Record && m_isPracticeMode) {
             s.resetting = true;
+            auto carried = s.physicalJumps();
             s.neutralStart();
             PlayLayer::resetLevel();
-            s.resumeRecording(m_gameState.m_commandIndex);
+            s.resumeRecording(m_gameState.m_commandIndex, carried);
             s.resetting = false;
             return;
         }

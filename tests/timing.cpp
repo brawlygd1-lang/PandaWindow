@@ -1,4 +1,5 @@
 #include "../src/Practice.hpp"
+#include "../src/Cues.hpp"
 #include <map>
 
 #include <cassert>
@@ -106,7 +107,7 @@ int main() {
         assert(recorder.observe(route, 5, 1, true, true, false)); // immediate fresh press
         assert(route.size() == 3 && route.back().tick == 6 && route.back().down);
         recorder.inCommands = true;
-        assert(recorder.observe(route, 6, 1, true, true, false));
+        assert(!recorder.observe(route, 6, 1, true, true, false));
         assert(route.size() == 3);
         assert(recorder.observe(route, 6, 1, true, false, false));
         assert(recorder.observe(route, 6, 1, false, true, false));
@@ -131,6 +132,67 @@ int main() {
     neutralizeJump(&checkpoint, 1);
     checkNeutral(checkpoint);
     assert(checkpoint.releases == 1);
+
+    // An old keyboard repeat must not jump on respawn. P2 and a new
+    // press in the exact same tick as the release still work.
+    recorder.carried = {true, false};
+    assert(!recorder.observe(route, 0, 1, true, true, false));
+    assert(recorder.observe(route, 0, 1, false, true, false));
+    assert(recorder.observe(route, 0, 1, true, false, false));
+    assert(recorder.observe(route, 0, 1, true, true, false));
+    assert(route.size() == 2 && !route.front().playerOne && route.back().playerOne);
+    recorder.restore(route, 0);
+    recorder.carried = {true, true};
+    recorder.poll(false, true);
+    assert(recorder.observe(route, 1, 1, true, true, false));
+    assert(!recorder.observe(route, 1, 1, false, true, false));
+    recorder.pause(route, 1);
+    assert(!recorder.carried[1]);
+
+    recorder.restore(route, 0);
+    assert(recorder.awaitingPress[0] && recorder.awaitingPress[1]);
+    recorder.inCommands = true;
+    assert(recorder.observe(route, 1, 1, true, true, false, true));
+    assert(!recorder.awaitingPress[0] && recorder.awaitingPress[1]);
+    assert(!recorder.missingRelease(0, true));
+    assert(recorder.missingRelease(0, false));
+    assert(recorder.observe(route, 2, 1, true, false, false));
+    assert(!recorder.missingRelease(0, false));
+    assert(recorder.observe(route, 3, 1, true, true, false));
+    assert(!recorder.missingRelease(0, false)); // external control has no physical signal
+    assert(validInputs(route, 3));
+
+    // A false raw flag in solo or shared dual still targets the visible cube.
+    assert(primaryLane(false, false, false));
+    assert(primaryLane(false, false, true));
+    assert(primaryLane(false, true, false));
+    assert(!primaryLane(false, true, true));
+    assert(primaryLane(true, true, true));
+    JumpCue cue;
+    Pose air{100, 40, 1, true, false, false};
+    Pose floor{128, 15, 1, false, false, false};
+    Pose rise{129, 19, 2, true, true, false};
+    assert(!cue.press({20, air, {1, 0}}, true));
+    assert(!cue.step(21, floor, false));
+    auto jump = cue.step(22, rise, false);
+    assert(jump && jump->tick == 22 && jump->start.x == 128 && jump->start.y == 15);
+    assert(jump->window.width() == 2 && !cue.step(23, rise, false));
+    auto exact = cue.press({30, air, {}}, false);
+    assert(exact && exact->tick == 30 && exact->start.x == 100);
+    assert(cue.press({31, floor, {}}, true)->start.x == 128);
+    assert(!cue.press({32, air, {}}, true));
+    cue.released = true;
+    assert(cue.step(33, air, false)->tick == 32 && !cue.finish());
+    assert(!cue.press({34, air, {}}, true));
+    auto orb = air;
+    orb.ring = true;
+    assert(cue.step(35, orb, false)->tick == 35);
+    assert(!cue.press({36, air, {}}, true));
+    assert(cue.step(37, floor, true)->tick == 36);
+    for (int i=0; i<8; ++i) {
+        constexpr int widths[] = {1, 2, 3, 4, 6, 8, 10, 11};
+        assert(bucket(widths[i]) == i);
+    }
 
     Click wide{0, std::nullopt, -18, 18};
     Search quick;

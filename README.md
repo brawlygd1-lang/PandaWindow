@@ -2,6 +2,13 @@
 
 Mod de **Geode 6.1.0** para **Geometry Dash 2.2091**. Graba niveles clásicos en práctica, prueba los márgenes de sus pulsaciones y reproduce la ruta en modo normal con círculos numerados, estela y un contador por rangos.
 
+## Cambios de la versión 1.3.0
+
+- En práctica, un botón mantenido al reaparecer queda bloqueado hasta soltarlo. Una pulsación nueva puede entrar en el mismo tick de la suelta. Si el juego pierde la señal de soltar, el mod comprueba el estado físico de los controles que vio pulsados.
+- En niveles de un jugador, los círculos se anclan al jugador visible aunque el dispositivo haya enviado el clic por el segundo control. La estela y los círculos usan las mismas coordenadas del nivel. En dual con controles separados se distingue a los dos jugadores.
+- **Marcar el despegue del cubo** está activo por defecto. Si mantienes el botón en el aire, espera al salto para mostrar la ventana. Si sueltas sin saltar se usa la posición del clic. Al desactivarlo, la marca aparece al pulsar. El CSV siempre conserva el instante de la pulsación original.
+- Cada ventana medida tiene un tono. De 11+ a 1 tick, los tonos bajan de 1480 a 185 Hz. Los golpes de 2 y 1 tick son los más graves. Puedes silenciarlos en **Sonido de frame window**. Para regenerar los ocho WAV y una muestra ordenada de fácil a difícil, ejecuta `python3 tools/make_cues.py muestra.wav`.
+
 ## Compilar desde GitHub
 
 1. Extrae el ZIP y sube el contenido de `frame-window-showcase` a la raíz de un repositorio. `mod.json` y `CMakeLists.txt` deben quedar en la raíz. Incluye `.github/workflows/build.yml`, que algunos exploradores ocultan.

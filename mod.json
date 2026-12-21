@@ -6,12 +6,19 @@
   },
   "id": "lukas.frame-window-showcase",
   "name": "Frame Window Showcase",
-  "version": "v1.2.1",
+  "version": "v1.3.0",
   "developer": "Lukas",
   "description": "Record a classic level in Practice, then measure and show click windows in one continuous replay.",
   "resources": {
     "files": [
-      "resources/frame-window.wav"
+      "resources/window-0.wav",
+      "resources/window-1.wav",
+      "resources/window-2.wav",
+      "resources/window-3.wav",
+      "resources/window-4.wav",
+      "resources/window-5.wav",
+      "resources/window-6.wav",
+      "resources/window-7.wav"
     ]
   },
   "settings": {
@@ -68,7 +75,7 @@
     "window-sound": {
       "type": "bool",
       "name": "Sonido de frame window",
-      "description": "Reproduce un click sonoro al mostrar una ventana medida en Showcase.",
+      "description": "Ocho tonos por dificultad. Los clicks faciles suenan agudos y los mas ajustados, graves.",
       "default": true
     },
     "trail": {
@@ -84,6 +91,12 @@
     "show-counts": {
       "type": "bool",
       "name": "Mostrar contadores en Showcase",
+      "default": true
+    },
+    "align-jumps": {
+      "type": "bool",
+      "name": "Marcar el despegue del cubo",
+      "description": "En saltos anticipados, espera el despegue para dibujar el circulo y reproducir el tono. Apaga para marcar el instante del click.",
       "default": true
     }
   }
