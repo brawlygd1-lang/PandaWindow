@@ -128,6 +128,7 @@ inline Clip androidClip(std::string const& path, Selection range) {
                 size_t cap = 0;
                 auto* p = AMediaCodec_getOutputBuffer(decoder, i, &cap);
                 valid = p && info.offset >= 0 && info.size <= 4194304 &&
+                    static_cast<size_t>(info.offset) <= cap && static_cast<size_t>(info.size) <= cap - info.offset &&
                     append(p + info.offset, info.size, info.presentationTimeUs - origin);
             }
             AMediaCodec_releaseOutputBuffer(decoder, i, false);

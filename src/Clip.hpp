@@ -56,7 +56,7 @@ inline float amplitude(uint8_t const* src, PCM format) {
 struct Cut {
     Selection range;
     int rate = 0;
-    std::vector<float> samples;
+    std::vector<float> samples, left;
     explicit Cut(Selection s) : range(s) {}
     bool full() const { return rate && int64_t(samples.size()) >= int64_t(range.length) * rate / 1000; }
     bool append(uint8_t const* data, std::size_t bytes, int hz, int channels, PCM format, int64_t timeUs) {
@@ -70,8 +70,9 @@ struct Cut {
         int64_t end = ((range.start + range.length) * 1000LL - timeUs) * hz;
         count = std::min(count, (end + 500000) / 1000000);
         for (int64_t i = skip; i < count && !full(); ++i) {
-            float f = 0;
-            for (int c = 0; c < channels; ++c) f += amplitude(data + i * frame + c * width, format);
+            float f = amplitude(data + i * frame, format);
+            if (channels == 2) left.push_back(f);
+            for (int c = 1; c < channels; ++c) f += amplitude(data + i * frame + c * width, format);
             samples.push_back(f / channels);
         }
         return true;
@@ -87,11 +88,20 @@ struct Cut {
         out += "RIFF"; number(36 + bytes, 4); out += "WAVEfmt "; number(16, 4);
         number(1, 2); number(1, 2); number(rate, 4); number(rate * 2, 4);
         number(2, 2); number(16, 2); out += "data"; number(bytes, 4);
-        float peak = .65f;
-        for (float v : samples) peak = std::max(peak, std::abs(v));
+        // Some stereo effects have opposite polarity. Mixing those two channels
+        // would erase the hit. Use the left channel when the mix collapses.
+        auto peakOf = [](auto const& track) {
+            float value = 0.f;
+            for (float v : track) value = std::max(value, std::abs(v));
+            return value;
+        };
+        float monoPeak = peakOf(samples);
+        bool cancel = left.size() == samples.size() && monoPeak < .08f * peakOf(left);
+        auto const& track = cancel ? left : samples;
+        float peak = std::max(.65f, cancel ? peakOf(left) : monoPeak);
         for (std::size_t i = 0; i < samples.size(); ++i) {
             float fade = std::min({1.f, i * 2000.f / rate, (samples.size() - 1 - i) * 150.f / rate});
-            number(static_cast<uint16_t>(std::lround(samples[i] * fade * 21300.f / peak)), 2);
+            number(static_cast<uint16_t>(std::lround(track[i] * fade * 21300.f / peak)), 2);
         }
         return {range.duration, std::move(out), {}};
     }

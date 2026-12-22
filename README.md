@@ -2,6 +2,12 @@
 
 Mod de **Geode 6.1.0** para **Geometry Dash 2.2091**. Graba niveles clásicos en práctica, prueba los márgenes de sus pulsaciones y reproduce la ruta en modo normal con círculos numerados, estela y un contador por rangos.
 
+## Sonidos personalizados en la versión 1.5.2
+
+**Pausa → Frame Windows → Sonidos** permite comprobar por separado **1 frame** y **2 frames**. Abre cada uno y toca **Escuchar**. Si ya aparece **Personalizado** y se oye tu recorte, puedes usarlo directamente. Si falta o está en silencio, elige el video, ajusta el inicio al golpe y pulsa **Guardar**. Al guardar, PandaWindow verifica el WAV, lo carga y lo reproduce. Los recortes válidos anteriores se pueden seguir usando.
+
+Los clips personalizados se precargan en memoria al iniciar el Showcase. El reproductor usa el volumen de efectos de GD. Revisa **Sonido de frame window** en los ajustes del mod. Durante el Showcase, **Diagnostico** muestra qué sonido cargó para 1 y 2 frames o el primer problema detectado. Si falla un recorte se usa el sonido original de ese margen.
+
 ## Cambios de la versión 1.5.1
 
 - En **Showcase**, una diferencia de posición o de modo dual queda registrada en **Pausa → Frame Windows → Diagnostico**. La reproducción sigue con las pulsaciones originales y las colisiones de GD. El mod no mueve al jugador para corregir la ruta. Si la ruta cambia, las ventanas visibles siguen siendo las medidas en la original.

@@ -8,6 +8,7 @@
 #include <future>
 #include <atomic>
 #include "Media.hpp"
+#include "AudioClip.hpp"
 
 #include "Replay.hpp"
 #include "Practice.hpp"
@@ -131,36 +132,77 @@ std::string customKey(int band) {
     return fmt::format("custom-window-{}", band);
 }
 
+std::string defaultPath(int band) {
+    return (Mod::get()->getResourcesDir() / fmt::format("window-{}.wav", fw::bucket(band + 1))).string();
+}
+
+// Keep a per-width pointer on disk as well as the Geode saved value, so a
+// force-close after saving doesn't discard the assignment. Read v1.5.0/1
+// values when no new pointer has been written.
+auto slotPath(int band) {
+    return Mod::get()->getSaveDir() / fmt::format("sound-slot-{}.txt", band);
+}
+
 std::string customName(int band) {
-    auto* mod = Mod::get();
-    auto name = mod->getSavedValue<std::string>(customKey(band), std::string{});
+    auto slot = file::readString(slotPath(band));
+    auto name = slot.isOk() ? slot.unwrap() :
+        Mod::get()->getSavedValue<std::string>(customKey(band), std::string{});
     if (name.starts_with(fmt::format("cue-{}-", band)) && name.ends_with(".wav") &&
-        name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-.") == std::string::npos) {
-        std::error_code ec;
-        auto path = (mod->getSaveDir() / name).string();
-        if (std::filesystem::is_regular_file(std::filesystem::u8path(path), ec)) return name;
-    }
+        name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-.") == std::string::npos)
+        return name;
     return {};
 }
 
-std::string soundPath(int band) {
-    auto* mod = Mod::get();
-    auto name = customName(band);
-    if (!name.empty()) return (mod->getSaveDir() / name).string();
-    return (mod->getResourcesDir() / fmt::format("window-{}.wav", fw::bucket(band + 1))).string();
-}
-
-void setCustomSound(int band, std::string const& name) {
+bool setCustomSound(int band, std::string const& name) {
     auto old = customName(band);
     auto* mod = Mod::get();
+    if (file::writeStringSafe(slotPath(band), name.empty() ? std::string("original") : name).isErr())
+        return false;
     mod->setSavedValue<std::string>(customKey(band), name);
     if (!old.empty() && old != name) {
         std::error_code ec;
-        auto path = (mod->getSaveDir() / old).string();
-        FMODAudioEngine::sharedEngine()->unloadEffect(path);
-        std::filesystem::remove(std::filesystem::u8path(path), ec);
+        std::filesystem::remove(mod->getSaveDir() / old, ec);
     }
+    return true;
 }
+
+// FMOD_CREATESAMPLE copies the WAV. No temporary file, asset-path lookup,
+// async game preload or disk access at the moment of a click.
+struct CustomVoice {
+    struct Release {
+        void operator()(FMOD::Sound* s) const { s->release(); }
+    };
+    std::unique_ptr<FMOD::Sound, Release> sample;
+
+    std::string load(std::string bytes) {
+        auto error = fw::prepareWave(bytes);
+        if (!error.empty()) return error;
+        auto* system = FMODAudioEngine::sharedEngine()->m_system;
+        FMOD_CREATESOUNDEXINFO info{};
+        info.cbsize = sizeof(info);
+        info.length = static_cast<unsigned>(bytes.size());
+        FMOD::Sound* next = nullptr;
+        if (!system || system->createSound(bytes.data(), FMOD_OPENMEMORY | FMOD_CREATESAMPLE | FMOD_2D,
+            &info, &next) != FMOD_OK || !next) return "No se pudo cargar el sonido en FMOD.";
+        sample.reset(next);
+        return {};
+    }
+
+    std::string play() const {
+        auto* engine = FMODAudioEngine::sharedEngine();
+        float volume = std::clamp(engine->m_sfxVolume, 0.f, 1.f);
+        if (!(volume > 0.f)) return "Sube el volumen de efectos de GD.";
+        FMOD::Channel* channel = nullptr;
+        if (!sample || !engine->m_system ||
+            engine->m_system->playSound(sample.get(), nullptr, true, &channel) != FMOD_OK || !channel)
+            return "FMOD no pudo iniciar el sonido.";
+        if (channel->setVolume(volume) != FMOD_OK || channel->setPaused(false) != FMOD_OK) {
+            channel->stop();
+            return "FMOD no pudo activar el sonido.";
+        }
+        return {};
+    }
+};
 
 struct Session {
     PlayLayer* owner = nullptr;
@@ -211,13 +253,18 @@ struct Session {
     std::string report() const {
         if (mode == Mode::Showcase) {
             if (replay.proof.empty()) return "Vista previa sin trayectoria de referencia.";
+            auto audio = !hasMeasurements ? std::string("Sin mediciones") :
+                sounds[0].empty() ? std::string("Sonido desactivado") :
+                !soundProblem.empty() ? soundProblem :
+                fmt::format("1 f: {} | 2 f: {}", voices[0].sample ? "personal" : "original",
+                    voices[1].sample ? "personal" : "original");
             return fmt::format("Showcase  |  Tick {}\nMuestras con desvio: {} de {}\n"
-                "Primera diferencia: {}\nMaximo consecutivo: {}\nDiferencias en dual: {}",
+                "Primera diferencia: {}\nMaximo consecutivo: {}\nDiferencias en dual: {}\n{}",
                 tick, monitor.differences, monitor.checked,
                 monitor.differences ? std::to_string(monitor.firstTick) : std::string("-"),
-                monitor.longest, monitor.dualChanges);
+                monitor.longest, monitor.dualChanges, audio);
         }
-        return fmt::format("PandaWindow 1.5.1  |  P1\n{}\n{}\n{}\n{}\nT toque / K tecla / B boton\nS salto / M macro / Q cola",
+        return fmt::format("PandaWindow 1.5.2  |  P1\n{}\n{}\n{}\n{}\nT toque / K tecla / B boton\nS salto / M macro / Q cola",
             deathState.line("Muerte"), restoredState.line("Retorno"),
             firstState.line("Paso 1"), liveState.line("Ultimo"));
     }
@@ -281,6 +328,14 @@ struct Session {
     bool hasMeasurements = false;
     bool alignJumps = true;
     std::array<std::string, soundWidths.size()> sounds{};
+    std::array<CustomVoice, soundWidths.size()> voices{};
+    std::string soundProblem;
+    void audioError(int band, std::string const& error) {
+        if (soundProblem.empty()) {
+            soundProblem = fmt::format("{} f | {}", soundWidths[band], error);
+            log::warn("Showcase: {}", soundProblem);
+        }
+    }
     std::array<fw::JumpCue, 2> cues{};
 
     CCNode* hud = nullptr;
@@ -758,10 +813,18 @@ struct Session {
         });
         alignJumps = Mod::get()->getSettingValue<bool>("align-jumps");
         sounds = {};
+        voices = {};
+        soundProblem.clear();
         if (action == Action::Showcase && hasMeasurements && Mod::get()->getSettingValue<bool>("window-sound")) {
             for (std::size_t i = 0; i < sounds.size(); ++i) {
-                sounds[i] = soundPath(static_cast<int>(i));
-                FMODAudioEngine::sharedEngine()->preloadEffect(sounds[i]);
+                auto band = static_cast<int>(i);
+                sounds[i] = defaultPath(band);
+                auto name = customName(band);
+                if (!name.empty()) {
+                    auto error = voices[i].load(fw::readWave(Mod::get()->getSaveDir() / name));
+                    if (!error.empty()) audioError(band, error);
+                }
+                if (!voices[i].sample) FMODAudioEngine::sharedEngine()->preloadEffect(sounds[i]);
             }
         }
         scanBudgetMs = static_cast<int>(Mod::get()->getSettingValue<int64_t>("scan-budget"));
@@ -918,8 +981,14 @@ struct Session {
         auto band = fw::bucket(cue->window.width());
         markers.push_back({tick, {cue->start.x, cue->start.y}, cue->window});
         ++totals[band];
-        auto const& sound = sounds[fw::soundIndex(cue->window.width())];
-        if (!sound.empty()) FMODAudioEngine::sharedEngine()->playEffect(sound);
+        auto index = fw::soundIndex(cue->window.width());
+        if (sounds[index].empty()) return;
+        if (voices[index].sample) {
+            auto error = voices[index].play();
+            if (error.empty()) return;
+            audioError(index, error);
+        }
+        FMODAudioEngine::sharedEngine()->playEffect(sounds[index]);
     }
 
     void onShowcaseInput(std::size_t index, fw::Input const& input) {
@@ -1568,20 +1637,47 @@ class CutPopup final : public Popup {
             selection.setLength(int(std::lround(selection.limit() * lengthSlider->getValue())));
         refresh();
     }
-    void done() {
-        auto* mod = Mod::get();
-        auto name = saving ? fmt::format("cue-{}-{:016x}.wav", band, fw::fingerprint(cached))
-                           : std::string("preview.wav");
-        auto dest = mod->getSaveDir() / name;
-        if (!saving) FMODAudioEngine::sharedEngine()->unloadEffect(dest.string());
-        if (file::writeStringSafe(dest, cached).isErr()) { message("No se pudo escribir el sonido."); return; }
-        if (saving) {
-            setCustomSound(band, name);
-            message("Guardado para el siguiente Showcase");
-        } else {
-            FMODAudioEngine::sharedEngine()->playEffect(dest.string());
-            message("Vista previa   |   Pulsa Guardar para aplicar");
+    CustomVoice preview;
+    void listenSaved() {
+        auto name = customName(band);
+        if (name.empty()) {
+            FMODAudioEngine::sharedEngine()->playEffect(defaultPath(band));
+            message("Original  |  Escuchar o elegir archivo");
+            return;
         }
+        auto error = preview.load(fw::readWave(Mod::get()->getSaveDir() / name));
+        if (error.empty()) error = preview.play();
+        message(error.empty() ? "Personalizado  |  Reproduciendo recorte guardado" : error);
+    }
+    void done() {
+        if (!saving) {
+            auto error = preview.load(cached);
+            if (error.empty()) error = preview.play();
+            message(error.empty() ? "Vista previa  |  Pulsa Guardar para aplicar" : error);
+            return;
+        }
+        auto name = fmt::format("cue-{}-{:016x}.wav", band, fw::fingerprint(cached));
+        auto dest = Mod::get()->getSaveDir() / name;
+        auto prior = customName(band);
+        if (fw::readWave(dest) != cached && !fw::writeWave(dest, cached)) {
+            message("No se pudo verificar el archivo.");
+            return;
+        }
+        auto error = preview.load(fw::readWave(dest));
+        if (error.empty() && !setCustomSound(band, name)) error = "No se pudo guardar el ajuste.";
+        if (!error.empty()) {
+            if (prior != name) {
+                std::error_code ec;
+                std::filesystem::remove(dest, ec);
+            }
+            message(error);
+            return;
+        }
+        error = preview.play();
+        if (!error.empty()) message("Guardado  |  " + error);
+        else if (!Mod::get()->getSettingValue<bool>("window-sound"))
+            message("Guardado  |  Activa Sonido de frame window");
+        else message(fmt::format("Guardado y verificado  |  {} f", soundWidths[band]));
     }
     void process(bool probe, bool save) {
         probing = probe;
@@ -1640,18 +1736,19 @@ class CutPopup final : public Popup {
             return;
         }
         if (tag == 2) {
-            setCustomSound(band, "");
+            if (!setCustomSound(band, "")) { message("No se pudo restaurar."); return; }
+            preview = {};
             source.clear();
             cached.clear();
             selection = {};
             zoom = -1;
             refresh();
-            FMODAudioEngine::sharedEngine()->playEffect(soundPath(band));
+            FMODAudioEngine::sharedEngine()->playEffect(defaultPath(band));
             message("Sonido original restaurado");
             return;
         }
         if (!selection.duration) {
-            if (tag == 3) FMODAudioEngine::sharedEngine()->playEffect(soundPath(band));
+            if (tag == 3) listenSaved();
             else message("Elige un archivo primero.");
             return;
         }
@@ -1715,6 +1812,8 @@ class CuePopup final : public Popup {
             m_buttonMenu->addChildAtPosition(item, Anchor::BottomLeft, {x, y});
         }
         auto* hint = CCLabelBMFont::create("Elige un rango para cambiar o recortar su sonido", "bigFont.fnt");
+        if (!Mod::get()->getSettingValue<bool>("window-sound"))
+            hint->setString("Sonido de frame window desactivado en ajustes");
         hint->setScale(std::min(.31f, 276.f / std::max(1.f, hint->getContentSize().width)));
         hint->setPosition({172.f, 21.f});
         m_mainLayer->addChild(hint);

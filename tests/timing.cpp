@@ -3,6 +3,7 @@
 #include "../src/Cues.hpp"
 #include "../src/Scan.hpp"
 #include "../src/Clip.hpp"
+#include "../src/AudioClip.hpp"
 
 
 #include <cassert>
@@ -388,4 +389,35 @@ int main() {
     assert(wave.wave[44] == 0 && wave.wave.back() == 0);
     assert(!Cut(clip).finish().error.empty());
     assert(!cut.append(nullptr, 4, 48000, 1, PCM::U8, 0));
+    // Imported clips contain embedded NULs. Validate the complete file before
+    // replacing a previous assignment, and never accept a silent selection.
+    auto quiet = wave.wave;
+    assert(prepareWave(quiet).empty() && quiet != wave.wave);
+    auto invalid = quiet.substr(0, quiet.size()-2);
+    assert(!prepareWave(invalid).empty());
+    invalid = quiet;
+    invalid[0] = 'x';
+    assert(!prepareWave(invalid).empty());
+    invalid = quiet;
+    std::fill(invalid.begin()+44, invalid.end(), 0);
+    assert(!prepareWave(invalid).empty());
+
+    Selection sel;
+    sel.open(100);
+    Cut opposite(sel);
+    for (int i=0; i<4800; ++i) {
+        stereo[2*i] = i % 20 < 10 ? 1000 : -1000;
+        stereo[2*i+1] = -stereo[2*i];
+    }
+    assert(opposite.append(data, 19200, 48000, 2, PCM::S16, 0));
+    auto second = opposite.finish().wave;
+    assert(prepareWave(second).empty());
+    assert(second.size() == 44 + 9600);
+    std::array<std::string,11> voices{};
+    voices[soundIndex(1)] = quiet;
+    voices[soundIndex(2)] = second;
+    assert(voices[soundIndex(Window{0,0}.width())] == quiet);
+    assert(voices[soundIndex(Window{1,0}.width())] == second);
+    assert(voices[soundIndex(Window{0,1}.width())] == second);
+    assert(voices[soundIndex(Window{1,1}.width())].empty());
 }
