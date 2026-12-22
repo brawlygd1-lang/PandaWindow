@@ -11,4 +11,7 @@ endif()
 
 add_subdirectory("$ENV{GEODE_SDK}" "${CMAKE_CURRENT_BINARY_DIR}/geode-sdk")
 add_library(${PROJECT_NAME} SHARED src/Mod.cpp)
+if(ANDROID)
+    target_link_libraries(${PROJECT_NAME} PRIVATE mediandk)
+endif()
 setup_geode_mod(${PROJECT_NAME})

@@ -4,7 +4,10 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/fmod/fmod.hpp>
-#include <fstream>
+#include <thread>
+#include <future>
+#include <atomic>
+#include "Media.hpp"
 
 #include "Replay.hpp"
 #include "Practice.hpp"
@@ -131,48 +134,35 @@ std::string customKey(int band) {
     return fmt::format("custom-window-{}", band);
 }
 
-std::filesystem::path soundPath(int band) {
+std::string customName(int band) {
     auto* mod = Mod::get();
-    if (band < 2) {
-        auto name = mod->getSavedValue<std::string>(customKey(band), std::string{});
-        if (name.starts_with(fmt::format("cue-{}-", band)) &&
-            name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-.") == std::string::npos) {
-            auto file = mod->getSaveDir() / name;
-            std::error_code ec;
-            if (std::filesystem::is_regular_file(file, ec)) return file;
-        }
+    auto name = mod->getSavedValue<std::string>(customKey(band), std::string{});
+    if (name.starts_with(fmt::format("cue-{}-", band)) && name.ends_with(".wav") &&
+        name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-.") == std::string::npos) {
+        std::error_code ec;
+        auto path = (mod->getSaveDir() / name).string();
+        if (std::filesystem::is_regular_file(std::filesystem::u8path(path), ec)) return name;
     }
-    return mod->getResourcesDir() / fmt::format("window-{}.wav", band);
+    return {};
+}
+
+std::string soundPath(int band) {
+    auto* mod = Mod::get();
+    auto name = customName(band);
+    if (!name.empty()) return (mod->getSaveDir() / name).string();
+    return (mod->getResourcesDir() / fmt::format("window-{}.wav", band)).string();
 }
 
 void setCustomSound(int band, std::string const& name) {
-    auto old = soundPath(band);
+    auto old = customName(band);
     auto* mod = Mod::get();
     mod->setSavedValue<std::string>(customKey(band), name);
-    if (old.parent_path() == mod->getSaveDir() && old.filename() != name) {
+    if (!old.empty() && old != name) {
         std::error_code ec;
-        std::filesystem::remove(old, ec);
+        auto path = (mod->getSaveDir() / old).string();
+        FMODAudioEngine::sharedEngine()->unloadEffect(path);
+        std::filesystem::remove(std::filesystem::u8path(path), ec);
     }
-}
-
-bool importSound(int band, std::filesystem::path const& path) {
-    std::error_code ec;
-    auto n = std::filesystem::file_size(path, ec);
-    if (ec || n < 44 || n > 2u * 1024 * 1024) return false;
-    std::ifstream input(path, std::ios::binary);
-    std::string bytes(n, char{});
-    if (!input.read(bytes.data(), static_cast<std::streamsize>(n))) return false;
-    std::string ext;
-    if (bytes.starts_with("RIFF") && bytes.substr(8,4) == "WAVE") ext = "wav";
-    else if (bytes.starts_with("OggS")) ext = "ogg";
-    else if (bytes.starts_with("ID3") || (static_cast<unsigned char>(bytes[0]) == 255 &&
-        (static_cast<unsigned char>(bytes[1]) & 224) == 224)) ext = "mp3";
-    else return false;
-    auto name = fmt::format("cue-{}-{:016x}.{}", band, fw::fingerprint(bytes), ext);
-    auto dest = Mod::get()->getSaveDir() / name;
-    if (file::writeStringSafe(dest, bytes).isErr()) return false;
-    setCustomSound(band, name);
-    return true;
 }
 
 struct Session {
@@ -763,7 +753,7 @@ struct Session {
         sounds = {};
         if (action == Action::Showcase && hasMeasurements && Mod::get()->getSettingValue<bool>("window-sound")) {
             for (std::size_t i = 0; i < sounds.size(); ++i) {
-                sounds[i] = soundPath(static_cast<int>(i)).string();
+                sounds[i] = soundPath(static_cast<int>(i));
                 FMODAudioEngine::sharedEngine()->preloadEffect(sounds[i]);
             }
         }
@@ -1485,74 +1475,220 @@ class $modify(ShowcasePlayLayer, PlayLayer) {
 };
 
 namespace {
-class CuePopup final : public Popup {
-    std::array<CCLabelBMFont*, 2> labels{};
+// The worker owns only media data. Closing the popup never leaves a callback
+// pointing at a dead scene and never blocks the render thread on a join.
+std::atomic_flag decoding = ATOMIC_FLAG_INIT;
+
+class CutPopup final : public Popup {
+    int band = 0;
+    std::string source;
+    fw::Selection selection;
+    std::future<fw::Clip> result;
+    bool saving = false, probing = false, positioning = false;
+    int zoom = -1;
+    Slider *startSlider = nullptr, *lengthSlider = nullptr;
+    CCLabelBMFont *status = nullptr, *startText = nullptr, *lengthText = nullptr;
+    std::string cached;
+    int cachedStart = -1, cachedLength = -1;
+
+    CCLabelBMFont* label(float y) {
+        auto* node = CCLabelBMFont::create("", "bigFont.fnt");
+        node->setPosition({172.f, y});
+        node->setScale(.36f);
+        m_mainLayer->addChild(node);
+        return node;
+    }
+    void message(std::string const& value) {
+        status->setString(value.c_str());
+        status->setScale(std::min(.36f, 304.f / std::max(1.f, status->getContentSize().width)));
+    }
+    void button(char const* title, float x, float y, float width, int tag) {
+        auto* sprite = ButtonSprite::create(title);
+        auto* item = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(CutPopup::action));
+        item->m_baseScale = std::min(.62f, width / std::max(1.f, sprite->getContentSize().width));
+        item->setScale(item->m_baseScale);
+        item->setTag(tag);
+        m_buttonMenu->addChildAtPosition(item, Anchor::BottomLeft, {x, y});
+    }
+    int lastStart() const { return std::max(0, selection.duration - 10); }
+    int low() const { return zoom < 0 ? 0 : std::max(0, zoom - 2500); }
+    int high() const { return zoom < 0 ? lastStart() : std::min(lastStart(), zoom + 2500); }
     void refresh() {
-        for (int i = 0; i < 2; ++i) {
-            bool local = soundPath(i).parent_path() == Mod::get()->getSaveDir();
-            labels[i]->setString(local ? "Personalizado" : "Original");
-        }
+        positioning = true;
+        startSlider->setValue(float(selection.start - low()) / std::max(1, high() - low()));
+        lengthSlider->setValue(float(selection.length) / std::max(1, selection.limit()));
+        startSlider->updateBar();
+        lengthSlider->updateBar();
+        positioning = false;
+        startText->setString(fmt::format("Inicio   {:.3f} s{}", selection.start * .001,
+            zoom >= 0 ? "   (zoom)" : "").c_str());
+        lengthText->setString(fmt::format("Duracion   {:.3f} s    |    Fin   {:.3f} s",
+            selection.length * .001, (selection.start + selection.length) * .001).c_str());
     }
-
-    void chooseCue(CCObject* sender) {
-        int tag = sender->getTag();
-        int band = tag % 2;
-        if (tag >= 4) {
-            setCustomSound(band, "");
-            refresh();
-        } else if (tag >= 2) {
-            FMODAudioEngine::sharedEngine()->playEffect(soundPath(band).string());
-        } else {
-            file::FilePickOptions opts;
-            opts.filters.push_back({"Sonido corto", {"*.wav", "*.ogg", "*.mp3"}});
-            Ref<CuePopup> dialog = this;
-            async::spawn(file::pick(file::PickMode::OpenFile, std::move(opts)),
-                [dialog, band](file::PickResult result) {
-                    if (!dialog->getParent()) return;
-                    if (result.isErr()) { alert("No se pudo abrir el selector."); return; }
-                    auto chosen = result.unwrap();
-                    if (!chosen) return;
-                    if (!importSound(band, *chosen)) {
-                        alert("Usa un WAV, MP3 u OGG de hasta 2 MB.");
-                        return;
-                    }
-                    dialog->refresh();
-                    FMODAudioEngine::sharedEngine()->playEffect(soundPath(band).string());
-                });
-        }
-    }
-
-    bool setupPanel() {
-        if (!Popup::init(308.f, 204.f)) return false;
-        setTitle("Sonidos de ventana", "goldFont.fnt", .7f);
-        for (int i = 0; i < 2; ++i) {
-            float x = 83.f + i * 142.f;
-            auto* title = CCLabelBMFont::create(i ? "2 frames" : "1 frame", "bigFont.fnt");
-            title->setPosition({x, 156.f});
-            title->setScale(.47f);
-            title->setColor(colors[i]);
-            m_mainLayer->addChild(title);
-            labels[i] = CCLabelBMFont::create("", "bigFont.fnt");
-            labels[i]->setScale(.32f);
-            labels[i]->setPosition({x, 138.f});
-            m_mainLayer->addChild(labels[i]);
-            for (int k = 0; k < 3; ++k) {
-                auto* sprite = ButtonSprite::create(k == 0 ? "Elegir audio" : k == 1 ? "Escuchar" : "Restaurar");
-                auto* item = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(CuePopup::chooseCue));
-                item->m_baseScale = std::min(.6f, 108.f / std::max(1.f, sprite->getContentSize().width));
-                item->setScale(item->m_baseScale);
-                item->setTag(i + k * 2);
-                m_buttonMenu->addChildAtPosition(item, Anchor::BottomLeft, {x, 111.f - k * 32.f});
-            }
-        }
-        auto* hint = CCLabelBMFont::create("Usa clips breves  |  WAV, MP3 u OGG  |  2 MB max.", "bigFont.fnt");
-        hint->setScale(std::min(.3f, 270.f / std::max(1.f, hint->getContentSize().width)));
-        hint->setPosition({154.f, 18.f});
-        m_mainLayer->addChild(hint);
+    void startMoved(CCObject*) {
+        if (positioning) return;
+        if (selection.duration && !result.valid())
+            selection.setStart(low() + int(std::lround((high() - low()) * startSlider->getValue())));
         refresh();
+    }
+    void lengthMoved(CCObject*) {
+        if (positioning) return;
+        if (selection.duration && !result.valid())
+            selection.setLength(int(std::lround(selection.limit() * lengthSlider->getValue())));
+        refresh();
+    }
+    void done() {
+        auto* mod = Mod::get();
+        auto name = saving ? fmt::format("cue-{}-{:016x}.wav", band, fw::fingerprint(cached))
+                           : std::string("preview.wav");
+        auto dest = mod->getSaveDir() / name;
+        if (!saving) FMODAudioEngine::sharedEngine()->unloadEffect(dest.string());
+        if (file::writeStringSafe(dest, cached).isErr()) { message("No se pudo escribir el sonido."); return; }
+        if (saving) {
+            setCustomSound(band, name);
+            message("Guardado para el siguiente Showcase");
+        } else {
+            FMODAudioEngine::sharedEngine()->playEffect(dest.string());
+            message("Vista previa   |   Pulsa Guardar para aplicar");
+        }
+    }
+    void process(bool probe, bool save) {
+        probing = probe;
+        saving = save;
+        if (!probe && !cached.empty() && cachedStart == selection.start && cachedLength == selection.length) {
+            done();
+            return;
+        }
+        if (decoding.test_and_set()) { message("Espera a que termine la lectura anterior."); return; }
+        std::promise<fw::Clip> task;
+        result = task.get_future();
+        auto* system = FMODAudioEngine::sharedEngine()->m_system;
+        std::thread([promise = std::move(task), path = source, range = selection, system]() mutable {
+            auto data = fw::readClip(path, range, system);
+            decoding.clear();
+            promise.set_value(std::move(data));
+        }).detach();
+        message(probe ? "Leyendo pista..." : "Extrayendo recorte...");
+    }
+    void poll(float) {
+        if (!result.valid() || result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        auto data = result.get();
+        if (!data.error.empty()) { message(data.error); return; }
+        if (probing) {
+            selection.open(data.duration);
+            message(fmt::format("Pista de {:.2f} s  |  Recorta hasta 5 s", data.duration * .001));
+            refresh();
+        } else {
+            cachedStart = selection.start;
+            cachedLength = selection.length;
+            cached = std::move(data.wave);
+            done();
+        }
+    }
+    void action(CCObject* sender) {
+        if (result.valid()) return;
+        int tag = sender->getTag();
+        if (tag == 1) {
+            file::FilePickOptions opts;
+            opts.filters.push_back({"Audio o video", {"*.mp3","*.wav","*.ogg","*.m4a","*.aac","*.flac",
+                "*.opus","*.mp4","*.mkv","*.webm","*.3gp","*.mov"}});
+            Ref<CutPopup> dialog = this;
+            async::spawn(file::pick(file::PickMode::OpenFile, std::move(opts)),
+                [dialog](file::PickResult files) {
+                    if (!dialog->getParent() || dialog->result.valid()) return;
+                    if (files.isErr()) { dialog->message("No se pudo abrir el selector."); return; }
+                    auto chosen = files.unwrap();
+                    if (!chosen) return;
+                    dialog->source = chosen->string();
+                    dialog->cached.clear();
+                    dialog->selection = {};
+                    dialog->zoom = -1;
+                    dialog->refresh();
+                    dialog->process(true, false);
+                });
+            return;
+        }
+        if (tag == 2) {
+            setCustomSound(band, "");
+            source.clear();
+            cached.clear();
+            selection = {};
+            zoom = -1;
+            refresh();
+            FMODAudioEngine::sharedEngine()->playEffect(soundPath(band));
+            message("Sonido original restaurado");
+            return;
+        }
+        if (!selection.duration) {
+            if (tag == 3) FMODAudioEngine::sharedEngine()->playEffect(soundPath(band));
+            else message("Elige un archivo primero.");
+            return;
+        }
+        if (tag == 3 || tag == 4) { process(false, tag == 4); return; }
+        if (tag == 5) zoom = zoom < 0 ? selection.start : -1;
+        if (tag == 6 || tag == 7) selection.setStart(std::clamp(selection.start + (tag == 6 ? -10 : 10), low(), high()));
+        if (tag == 8 || tag == 9) selection.setLength(selection.length + (tag == 8 ? -10 : 10));
+        message("Ajuste fino   |   Botones de 10 ms");
+        refresh();
+    }
+    bool setupPanel(int i) {
+        if (!Popup::init(344.f, 258.f)) return false;
+        band = i;
+        setTitle(fmt::format("Sonido  |  {} {}", bands[i], i == 0 ? "frame" : "frames").c_str(), "goldFont.fnt", .67f);
+        status = label(215.f);
+        message(customName(band).empty() ? "Original  |  Escuchar o elegir archivo" : "Personalizado  |  Escuchar o cambiar");
+        button("Elegir archivo", 100, 187, 131, 1);
+        button("Usar original", 244, 187, 128, 2);
+        startText = label(161);
+        lengthText = label(101);
+        startSlider = Slider::create(this, menu_selector(CutPopup::startMoved), .99f);
+        lengthSlider = Slider::create(this, menu_selector(CutPopup::lengthMoved), .99f);
+        startSlider->setPosition({172, 134});
+        lengthSlider->setPosition({172, 74});
+        m_mainLayer->addChild(startSlider, 5);
+        m_mainLayer->addChild(lengthSlider, 5);
+        button("-", 35, 134, 36, 6); button("+", 309, 134, 36, 7);
+        button("-", 35, 74, 36, 8); button("+", 309, 74, 36, 9);
+        button("Zoom", 55, 29, 78, 5);
+        button("Escuchar", 167, 29, 97, 3);
+        button("Guardar", 282, 29, 90, 4);
+        refresh();
+        schedule(schedule_selector(CutPopup::poll), .05f);
         return true;
     }
+public:
+    static CutPopup* create(int band) {
+        auto* dialog = new CutPopup;
+        if (dialog->setupPanel(band)) { dialog->autorelease(); return dialog; }
+        delete dialog;
+        return nullptr;
+    }
+};
 
+class CuePopup final : public Popup {
+    void chooseCue(CCObject* sender) {
+        if (auto* dialog = CutPopup::create(sender->getTag())) dialog->show();
+    }
+    bool setupPanel() {
+        if (!Popup::init(310.f, 224.f)) return false;
+        setTitle("Sonidos de ventana", "goldFont.fnt", .7f);
+        for (int i = 0; i < 8; ++i) {
+            int row = i % 4;
+            float x = i < 4 ? 80.f : 230.f;
+            float y = 169.f - row * 39.f;
+            auto* sprite = ButtonSprite::create(fmt::format("{} {}", bands[i], i == 0 ? "frame" : "frames").c_str());
+            auto* item = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(CuePopup::chooseCue));
+            item->m_baseScale = std::min(.68f, 117.f / std::max(1.f, sprite->getContentSize().width));
+            item->setScale(item->m_baseScale);
+            item->setTag(i);
+            m_buttonMenu->addChildAtPosition(item, Anchor::BottomLeft, {x, y});
+        }
+        auto* hint = CCLabelBMFont::create("Elige un rango para cambiar o recortar su sonido", "bigFont.fnt");
+        hint->setScale(std::min(.31f, 276.f / std::max(1.f, hint->getContentSize().width)));
+        hint->setPosition({155.f, 21.f});
+        m_mainLayer->addChild(hint);
+        return true;
+    }
 public:
     static CuePopup* create() {
         auto* dialog = new CuePopup;

@@ -1,6 +1,7 @@
 #include "../src/Practice.hpp"
 #include "../src/Cues.hpp"
 #include "../src/Scan.hpp"
+#include "../src/Clip.hpp"
 
 
 #include <cassert>
@@ -310,4 +311,31 @@ int main() {
     assert(longRun.empty());
     log.observe(longRun, 0, 1, true, true);
     assert(longRun.size() == 1 && longRun[0].tick == 1);
+
+    Selection clip;
+    clip.open(240000);
+    assert(clip.length == 1000 && clip.start == 0);
+    clip.setLength(30000);
+    assert(clip.length == 5000);
+    clip.setStart(239925);
+    assert(clip.length == 75);
+    clip.setStart(300000);
+    assert(clip.start == 239990 && clip.length == 10);
+    clip.open(500);
+    clip.setStart(100);
+    clip.setLength(200);
+    Cut cut(clip);
+    std::vector<int16_t> stereo(48000, 0);
+    for (int i = 4800; i < 14400; ++i) stereo[i*2] = 10000;
+    auto* data = reinterpret_cast<uint8_t const*>(stereo.data());
+    assert(cut.append(data, 24000, 48000, 2, PCM::S16, 0));
+    assert(cut.append(data+24000, 72000, 48000, 2, PCM::S16, 125000));
+    assert(cut.full() && cut.samples.size() == 9600);
+    for (auto f : cut.samples) assert(f == 5000.f/32768);
+    auto wave = cut.finish();
+    assert(wave.wave.size() == 44+19200 && wave.wave.starts_with("RIFF"));
+    assert(wave.wave.substr(8,4) == "WAVE" && wave.wave.substr(36,4) == "data");
+    assert(wave.wave[44] == 0 && wave.wave.back() == 0);
+    assert(!Cut(clip).finish().error.empty());
+    assert(!cut.append(nullptr, 4, 48000, 1, PCM::U8, 0));
 }
