@@ -2,10 +2,17 @@
 
 Mod de **Geode 6.1.0** para **Geometry Dash 2.2091**. Graba niveles clásicos en práctica, prueba los márgenes de sus pulsaciones y reproduce la ruta en modo normal con círculos numerados, estela y un contador por rangos.
 
+## Versión 1.6.0
+
+- Audio y contadores se disparan una sola vez en el tick de la pulsación medida. Las ventanas exactas de 1 o 2 ticks no esperan a que el cubo despegue. Las demás marcas pueden alinearse visualmente hasta 8 ticks, sin retrasar el sonido.
+- El motor Android prepara sus salidas al arrancar. Los clips se recortan en memoria hasta 5 ms antes del inicio audible. Los archivos personalizados no se cambian. Un efecto de 1/2 ticks tiene prioridad sobre los ordinarios y el siguiente efecto crítico reemplaza al anterior si todavía está sonando.
+- Medir conserva hasta seis puntos espaciados de la trayectoria verificada y dos puntos cercanos al clic. Si uno falla, se descarta y prueba un punto anterior. Las tandas de física del recorrido sin cambios pueden abarcar 24 ticks en Turbo (antes 12), sin cruzar inputs o comprobaciones. Si no reproducen la referencia, se reducen automáticamente; se repite la variante pendiente sin alterar el resultado.
+- El panel muestra los segundos de juego omitidos por checkpoints en pruebas completadas. No es tiempo real ahorrado. El presupuesto máximo de 24 ms, los 240 TPS, el radio y el horizonte se conservan. El beneficio depende de los checkpoints que funcione en el nivel.
+
 ## Sonidos personalizados en la versión 1.5.3
 
 - Al elegir un video, PandaWindow busca automáticamente el primer sonido audible y selecciona hasta cinco segundos desde ese punto. **Buscar sonido** repite la búsqueda desde la posición de Inicio, hasta un minuto de pista o el límite de tiempo de búsqueda. Puedes ajustar el resultado antes de guardarlo.
-- En Android el reproductor de clips usa una salida PCM de Android separada del mezclador de GD. **Volumen PandaWindow** (75 % inicialmente) es independiente del volumen de efectos del juego. El volumen multimedia del celular debe estar activo. Los sonidos originales y personalizados usan la misma salida. El reproductor reutiliza cuatro canales; al llenarse, reinicia el más antiguo.
+- En Android el reproductor de clips usa una salida PCM de Android separada del mezclador de GD. **Volumen PandaWindow** (75 % inicialmente) es independiente del volumen de efectos del juego. El volumen multimedia del celular debe estar activo. Los sonidos originales y personalizados usan la misma salida. El reproductor reutiliza cuatro canales y da prioridad a los efectos críticos.
 - El motor y los ajustes de práctica, medición y trayectoria se mantienen. Los archivos de audio válidos siguen siendo compatibles. Si un recorte guardado estaba en silencio, es necesario elegir el video de nuevo y guardarlo después de escuchar el tramo audible.
 
 ## Sonidos personalizados
@@ -28,7 +35,7 @@ Los clips personalizados se precargan en memoria al iniciar el Showcase. El repr
 - **Sonidos** permite ajustar cada margen de 1 a 10 frames y el grupo de 11 o más por separado. Los contadores conservan sus ocho colores. Elige uno y pulsa **Escuchar** para oír el sonido actual o **Usar original** para restaurar solo ese rango. El mod incluye seis notas de metalófono y dos impactos originales.
 - En Android, **Elegir archivo** admite audio y videos locales. Prueba WAV, MP3, OGG, FLAC, AAC, M4A, MP4, MKV o WebM. Se usa la primera pista de audio y la compatibilidad depende del códec del teléfono. En Windows usa un archivo de audio compatible con FMOD.
 - Ajusta **Inicio** y **Duración**. **Zoom** amplía la zona en torno al inicio elegido. Los botones + y − mueven 10 ms. **Escuchar** reproduce la selección. **Guardar** instala solo el recorte, de hasta cinco segundos, para el próximo Showcase. El archivo de origen queda intacto. Para editar de nuevo selecciona el original. El ajuste general **Sonido de frame window** debe estar activo para oír los efectos durante la reproducción.
-- Para niveles largos, **Medir** reutiliza la macro, modifica solo los eventos afectados y conserva como máximo dos checkpoints internos. Si falla el reciente, prueba el anterior antes de volver al inicio. Con 400 clics o más agrupa hasta 16 resultados por escritura y sigue guardando al completar un clic tras un segundo. Turbo conserva los límites de la versión anterior.
+- Para niveles largos, **Medir** reutiliza la macro, modifica solo los eventos afectados y conserva hasta seis puntos de referencia y dos checkpoints cercanos. Si falla el reciente, prueba el anterior antes de volver al inicio. Con 400 clics o más agrupa hasta 16 resultados por escritura y sigue guardando al completar un clic tras un segundo. Turbo conserva los límites de la versión anterior.
 
 ## Medición acelerada
 
@@ -43,7 +50,7 @@ Los clips personalizados se precargan en memoria al iniciar el Showcase. El repr
 - Grabación pasiva en práctica. El juego procesa cada toque y cada suelta, incluso al morir. Al cargar el checkpoint, el mod conserva la cola de controles de Geometry Dash y rebobina únicamente el historial de la macro.
 - Durante una grabación puedes abrir **Pausa → Frame Windows → Diagnostico**. Se muestran la muerte, la vuelta al checkpoint, el primer paso de física y el último cuadro de juego. T indica un toque activo, K una tecla de salto, B el botón de P1, S el salto pendiente, M la pulsación registrada y Q el número de órdenes en cola. El panel es local y no guarda coordenadas.
 - En niveles de un jugador, los círculos se anclan al jugador visible aunque el dispositivo haya enviado el clic por el segundo control. La estela y los círculos usan las mismas coordenadas del nivel. En dual con controles separados se distingue a los dos jugadores.
-- **Marcar el despegue del cubo** está activo por defecto. Si mantienes el botón en el aire, espera al salto para mostrar la ventana. Si sueltas sin saltar se usa la posición del clic. Al desactivarlo, la marca aparece al pulsar. El CSV siempre conserva el instante de la pulsación original.
+- **Marcar el despegue del cubo** está activo por defecto. Si mantienes el botón en el aire, permite alinear el círculo hasta 8 ticks cuando se detecta un salto. Los efectos y contadores se disparan inmediatamente y las ventanas de 1 y 2 se dibujan al pulsar. Si no se detecta un salto se usa la posición del clic. Al desactivarlo, la marca aparece al pulsar. El CSV siempre conserva el instante de la pulsación original.
 - Cada ventana medida tiene un tono. Los tonos incluidos bajan desde 1244,51 Hz hasta 130,81 Hz y duran de 0,47 a 1,12 segundos. Los golpes de 2 y 1 tick son los más graves. Puedes silenciarlos en **Sonido de frame window**. Para regenerar los ocho WAV y una muestra ordenada de fácil a difícil, ejecuta `python3 tools/make_cues.py muestra.wav`.
 
 ## Compilar desde GitHub

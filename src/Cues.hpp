@@ -25,6 +25,7 @@ struct Cue {
 // A buffered press stays paired with its own measured window. Resolve once,
 // at takeoff. A tap with no resulting jump stays at the actual press point.
 struct JumpCue {
+    static constexpr int maxAlignmentTicks = 8;
     std::optional<Cue> pending;
     Pose previous{};
     bool released = false;
@@ -45,8 +46,8 @@ struct JumpCue {
 
     std::optional<Cue> step(int tick, Pose next, bool end) {
         if (!pending) return {};
-        bool jump = next.jumpTime != previous.jumpTime || (next.rising && !previous.rising)
-            || (next.ring && !previous.ring);
+        if (tick - pending->tick > maxAlignmentTicks) return finish();
+        bool jump = next.jumpTime != previous.jumpTime || (next.ring && !previous.ring);
         if (jump) {
             pending->start = previous;
             pending->tick = tick;

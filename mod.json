@@ -6,7 +6,7 @@
   },
   "id": "lukas.frame-window-showcase",
   "name": "Frame Window Showcase",
-  "version": "v1.5.3",
+  "version": "v1.6.0",
   "developer": "Lukas",
   "description": "Record a classic level in Practice, then measure and show click windows in one continuous replay.",
   "resources": {
@@ -110,13 +110,13 @@
     "align-jumps": {
       "type": "bool",
       "name": "Marcar el despegue del cubo",
-      "description": "En saltos anticipados, espera el despegue para dibujar el circulo y reproducir el tono. Apaga para marcar el instante del click.",
+      "description": "Alinea solo el circulo de saltos anticipados (hasta 8 ticks). El audio y los contadores siempre coinciden con el click; 1 y 2 se marcan al pulsar.",
       "default": true
     },
     "scan-checkpoints": {
       "type": "bool",
       "name": "Acelerar con checkpoints internos",
-      "description": "Reutiliza el recorrido previo al click y verifica la trayectoria. Desactiva para probar cada variante desde cero.",
+      "description": "Usa hasta seis puntos de la macro original y checkpoints cercanos al click. Verifica la trayectoria y descarta los puntos incompatibles.",
       "default": true
     }
   }

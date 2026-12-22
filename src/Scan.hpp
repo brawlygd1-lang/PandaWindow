@@ -21,6 +21,17 @@ inline int workBudget(int base, bool turbo) {
     return turbo ? std::min(24, base * 4) : base;
 }
 
+// Six distributed snapshots, plus the rolling point and its fallback.
+constexpr std::size_t scanBankLimit = 6;
+constexpr int turboPrefixBatch = 24;
+inline int bankInterval(int end) {
+    return std::max(ticksPerSecond, (end + static_cast<int>(scanBankLimit)) /
+        (static_cast<int>(scanBankLimit) + 1));
+}
+inline int smallerBatch(int cap) {
+    return cap > 12 ? 12 : cap > 4 ? 4 : 1;
+}
+
 // Count physics steps actually consumed. A restore, retry, or skipped prefix
 // must never inflate the displayed speed.
 struct SimRate {
@@ -52,14 +63,14 @@ struct AnchorRecovery {
 // No group crosses a proof, checkpoint capture or the first altered step.
 // Inside a trial, isolate the input itself and the last steps at the end.
 inline int scanBatch(int tick, int change, int stop, int end, int proof, int anchor,
-                     int nextInput, bool turbo, bool single) {
+                     int nextInput, bool turbo, bool single, int prefixCap = turboPrefixBatch) {
     if (single) return 1;
     if (tick < change - 1) {
         int boundary = change - 1;
         if (anchor > tick) boundary = std::min(boundary, anchor);
         if (proof > tick) boundary = std::min(boundary, proof);
         if (nextInput > tick) boundary = std::min(boundary, nextInput - 1);
-        return batchUntil(tick, boundary, turbo ? 12 : 4);
+        return batchUntil(tick, boundary, std::min(prefixCap, turbo ? turboPrefixBatch : 4));
     }
     if (!turbo || tick <= change + 2 || tick >= end - 8 || tick >= stop - 4) return 1;
     int boundary = std::min(stop - 4, end - 8);

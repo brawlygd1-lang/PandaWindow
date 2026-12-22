@@ -191,6 +191,7 @@ struct CustomVoice {
     std::string load(std::string bytes) {
         auto error = fw::prepareWave(bytes);
         if (!error.empty()) return error;
+        fw::trimCueLead(bytes);
 #ifdef __ANDROID__
         if (fw::AndroidSound::get().warmup()) {
             pcm = std::make_shared<const std::vector<int16_t>>(fw::pcm48(bytes));
@@ -209,12 +210,14 @@ struct CustomVoice {
         return {};
     }
 
-    std::string play() const {
+    std::string play(bool critical = false) const {
         auto* engine = FMODAudioEngine::sharedEngine();
         float volume = std::clamp(float(Mod::get()->getSettingValue<int64_t>("cue-volume")) / 100.f, 0.f, 1.f);
         if (!(volume > 0.f)) return "Sube Volumen PandaWindow en ajustes.";
 #ifdef __ANDROID__
-        if (pcm && !pcm->empty()) return fw::AndroidSound::get().play(pcm, volume);
+        if (pcm && !pcm->empty()) return fw::AndroidSound::get().play(pcm, volume, critical);
+#else
+        (void)critical;
 #endif
         FMOD::Channel* channel = nullptr;
         if (!sample || !engine->m_system ||
@@ -288,7 +291,7 @@ struct Session {
                 monitor.differences ? std::to_string(monitor.firstTick) : std::string("-"),
                 monitor.longest, monitor.dualChanges, audio);
         }
-        return fmt::format("PandaWindow 1.5.3  |  P1\n{}\n{}\n{}\n{}\nT toque / K tecla / B boton\nS salto / M macro / Q cola",
+        return fmt::format("PandaWindow 1.6.0  |  P1\n{}\n{}\n{}\n{}\nT toque / K tecla / B boton\nS salto / M macro / Q cola",
             deathState.line("Muerte"), restoredState.line("Retorno"),
             firstState.line("Paso 1"), liveState.line("Ultimo"));
     }
@@ -320,7 +323,13 @@ struct Session {
     char const* anchorStatus = "Inicio";
     unsigned anchorCommand = 0;
     double anchorDelta = 0;
-    Backup backup;
+    Backup backup, pendingAnchor;
+    std::vector<Backup> baselineAnchors;
+    int bankNext = 0, bankSpacing = 0;
+    int prefixBatchCap = fw::turboPrefixBatch;
+    std::uint64_t skippedTicks = 0;
+    int restoredAt = 0;
+    int failedCaptureTick = -1;
     bool useAnchors = false, restoredTrial = false, retryFromStart = false;
     CCLayerColor* barTrack = nullptr;
     CCLayerColor* barFill = nullptr;
@@ -455,6 +464,8 @@ struct Session {
         recorder = {};
         scanReachedEnd = false;
         batchedThisTrial = false;
+        pendingAnchor = {};
+        restoredAt = 0;
         totals.fill(0);
         trail.clear();
         markers.clear();
@@ -469,6 +480,12 @@ struct Session {
     void clearScan() {
         releaseAnchor();
         backup = {};
+        pendingAnchor = {};
+        baselineAnchors.clear();
+        bankNext = bankSpacing = 0;
+        failedCaptureTick = -1;
+        prefixBatchCap = fw::turboPrefixBatch;
+        skippedTicks = 0;
         std::vector<ScanFrame>().swap(reference);
         useAnchors = retryFromStart = false;
         turbo = false;
@@ -496,20 +513,42 @@ struct Session {
             && saved.state == now.state && saved.state2 == now.state2;
     }
 
+    Backup currentAnchor() const {
+        return {anchor, anchorTick, anchorSeed, anchorCommand, anchorDelta};
+    }
+
+    void installAnchor(Backup const& point) {
+        anchor = point.point;
+        anchorTick = point.tick;
+        anchorSeed = point.seed;
+        anchorCommand = point.command;
+        anchorDelta = point.delta;
+    }
+
     void planAnchor() {
         nextAnchor = 0;
         if (!useAnchors || currentClick >= scanEnd) return;
+        auto const& click = clicks[currentClick];
+        int target = fw::checkpointFor(replay.inputs[click.press].tick, click, options.radius, 12);
+        // Banks captured on the verified, unmodified run can skip the
+        // long prefix even when a recent rolling snapshot fails.
+        if (mode == Mode::Trial) {
+            auto limit = std::min(target, trialChange - 1);
+            if (anchor && anchorTick > limit) releaseAnchor();
+            for (auto const& point : baselineAnchors) {
+                if (point.tick <= limit && (!anchor || point.tick > anchorTick)) {
+                    if (anchor && anchorTick < point.tick) backup = currentAnchor();
+                    installAnchor(point);
+                }
+            }
+        }
         if (retryFromStart || !recovery.ready(currentClick)) {
-            // Until the next capture attempt, keep using the older good point.
-            if (anchor) nextAnchor = anchorTick;
+            if (anchor && anchorTick <= target) nextAnchor = anchorTick;
             return;
         }
-        auto const& click = clicks[currentClick];
-        nextAnchor = fw::checkpointFor(replay.inputs[click.press].tick, click, options.radius, 12);
-        // Prefer a nearby reference frame without a held or buffered jump.
-        // This also works when the first click was too early for a snapshot.
+        nextAnchor = target;
         constexpr unsigned busy = 1u | (1u << 3) | (1u << 11);
-        int limit = std::max({1, nextAnchor - 72, anchorTick});
+        int limit = std::max({1, nextAnchor - 120, anchorTick});
         for (int t = nextAnchor; t >= limit && static_cast<std::size_t>(t) <= reference.size(); --t) {
             auto const& f = reference[t-1];
             if (!((f.state | f.state2) & busy)) {
@@ -519,32 +558,55 @@ struct Session {
         }
     }
 
-    void captureAnchor() {
-        if (!useAnchors || !nextAnchor || tick != nextAnchor || anchorTick == tick) return;
-        if (!owner->m_checkpointArray || owner->m_isPracticeMode) { anchorStatus = "Sin lista CP"; return; }
-        if (!sameFrame()) { anchorStatus = "CP: trayectoria"; return; }
+    std::optional<Backup> makeAnchor() {
+        if (!owner->m_checkpointArray || owner->m_isPracticeMode) { anchorStatus = "Sin lista CP"; return {}; }
+        if (!sameFrame()) { anchorStatus = "CP: trayectoria"; return {}; }
         auto* checkpoint = owner->createCheckpoint();
-        if (!checkpoint || !checkpoint->m_player1Checkpoint) { anchorStatus = "CP: captura"; return; }
-        // Normal test mode does not have to use practice's 2:1 command clock.
-        // Compare the saved native index to the live native index instead.
+        if (!checkpoint || !checkpoint->m_player1Checkpoint) { anchorStatus = "CP: captura"; return {}; }
         unsigned command = owner->m_gameState.m_commandIndex;
         if (static_cast<unsigned>(checkpoint->m_commandIndex) != command) {
             anchorStatus = "CP: captura reloj";
+            return {};
+        }
+        return Backup{checkpoint, tick, owner->m_randomSeed, command, owner->m_extraDelta};
+    }
+
+    void captureAnchor() {
+        if (!useAnchors || !nextAnchor || tick != nextAnchor || anchorTick == tick ||
+            failedCaptureTick == tick) return;
+        // A point rejected at this click must not be captured for each
+        // offset again. Once captured, only the newest verified fallback
+        // and a small baseline bank are retained.
+        auto point = makeAnchor();
+        if (!point) {
+            failedCaptureTick = tick;
             return;
         }
-        if (anchor && restoredTrial && anchorTick < tick) {
-            backup = {anchor, anchorTick, anchorSeed, anchorCommand, anchorDelta};
-        }
-        anchorCommand = command;
-        anchorDelta = owner->m_extraDelta;
-        anchor = checkpoint;
+        // Never replace the checkpoint currently being verified. A snapshot
+        // from a trial becomes usable only after that trial ends.
+        if (mode == Mode::Trial) pendingAnchor = *point;
+        else installAnchor(*point);
         anchorStatus = "CP listo";
-        anchorTick = tick;
-        anchorSeed = owner->m_randomSeed;
+    }
+
+    void captureBank() {
+        if (!useAnchors || !bankNext || tick < bankNext ||
+            baselineAnchors.size() >= fw::scanBankLimit) return;
+        auto f = reference.back();
+        constexpr unsigned busy = 1u | (1u << 3) | (1u << 11);
+        // Wait up to half a second for an idle frame. Never capture
+        // on every step, nor create another copy of the rolling point.
+        if (tick < bankNext + 120 && ((f.state | f.state2) & busy)) return;
+        bankNext += bankSpacing;
+        if (tick == anchorTick && anchor) {
+            baselineAnchors.push_back(currentAnchor());
+        } else if (auto point = makeAnchor()) {
+            baselineAnchors.push_back(*point);
+        }
     }
 
     bool restoreAnchor() {
-        auto* list = owner->m_checkpointArray;
+        Ref<CCArray> list = owner->m_checkpointArray;
         if (!useAnchors || !anchor || !list || anchorTick < 1
             || anchorTick > nextAnchor || anchorTick >= trialChange || owner->m_isPracticeMode
             || static_cast<std::size_t>(anchorTick) > reference.size()) return false;
@@ -588,12 +650,16 @@ struct Session {
         runInput = fw::pastTick(trial.events, tick);
         proofIndex = fw::pastTick(replay.proof, tick);
         restoredTrial = true;
+        restoredAt = anchorTick;
         return true;
     }
 
     void rejectAnchor() {
+        auto rejected = anchorTick;
+        baselineAnchors.erase(std::remove_if(baselineAnchors.begin(), baselineAnchors.end(),
+            [rejected](auto const& point) { return point.tick == rejected; }), baselineAnchors.end());
         releaseAnchor();
-        if (backup.point && backup.tick < trialChange) {
+        if (backup.point && backup.tick < trialChange && backup.tick != rejected) {
             anchor = backup.point;
             anchorTick = backup.tick;
             anchorSeed = backup.seed;
@@ -613,7 +679,10 @@ struct Session {
     void resetGame() {
         if (!scanning() && mode != Mode::Showcase) return;
 #ifdef __ANDROID__
-        if (mode == Mode::Showcase) fw::AndroidSound::get().stop();
+        if (mode == Mode::Showcase) {
+            fw::AndroidSound::get().stop();
+            if (!sounds[0].empty()) fw::AndroidSound::get().warmup();
+        }
 #endif
         if (!testInstalled) {
             oldTest = owner->m_isTestMode;
@@ -831,7 +900,12 @@ struct Session {
             turbo = Mod::get()->getSettingValue<bool>("turbo");
             useAnchors = Mod::get()->getSettingValue<bool>("scan-checkpoints");
             anchorStatus = useAnchors ? "Inicio" : "CP apagados";
-            if (useAnchors) reference.reserve(replay.endTick);
+            if (useAnchors) {
+                reference.reserve(replay.endTick);
+                bankSpacing = fw::bankInterval(replay.endTick);
+                bankNext = bankSpacing;
+                baselineAnchors.reserve(fw::scanBankLimit);
+            }
             planAnchor();
         }
 
@@ -937,6 +1011,7 @@ struct Session {
                 }
             }
             ++currentClick;
+            failedCaptureTick = -1;
             search = {};
         }
         conclude("Medicion lista. Elige Showcase.", true);
@@ -1015,14 +1090,17 @@ struct Session {
 
     void reveal(std::optional<fw::Cue> const& cue) {
         if (!cue) return;
-        auto band = fw::bucket(cue->window.width());
         markers.push_back({tick, {cue->start.x, cue->start.y}, cue->window});
-        ++totals[band];
-        auto index = fw::soundIndex(cue->window.width());
+    }
+
+    void playCue(fw::Window const& window) {
+        ++totals[fw::bucket(window.width())];
+        // A capped width means "at least", not a confirmed 1/2-frame window.
+        auto index = fw::soundIndex(window.capped() ? std::max(3, window.width()) : window.width());
         if (sounds[index].empty()) return;
         if (Mod::get()->getSettingValue<int64_t>("cue-volume") <= 0) return;
         if (voices[index].ready()) {
-            auto error = voices[index].play();
+            auto error = voices[index].play(index < 2);
             if (error.empty()) return;
             audioError(index, error);
         }
@@ -1042,8 +1120,11 @@ struct Session {
         auto const& result = results[displayClick++];
         auto* player = p1 ? owner->m_player1 : owner->m_player2;
         if (!result || !player) return;
+        // Audio and counts belong to the macro input, never the pending
+        // takeoff, release, subsequent input or end-of-level callback.
+        playCue(*result);
         auto at = pose(player);
-        reveal(lane.press({tick, at, *result}, alignJumps));
+        reveal(lane.press({tick, at, *result}, alignJumps && result->width() > 2));
     }
 
     void finishStepCues(bool end) {
@@ -1061,7 +1142,7 @@ struct Session {
         int proof = proofIndex < replay.proof.size() ? replay.proof[proofIndex].tick : 0;
         int input = runInput < trial.events.size() ? trial.events[runInput].tick : 0;
         return fw::scanBatch(tick, trialChange, trialStop, replay.endTick,
-            proof, nextAnchor, input, turbo, singleStepTrials);
+            proof, nextAnchor, input, turbo, singleStepTrials, prefixBatchCap);
     }
 
     bool restartTrialSingleStep() {
@@ -1078,6 +1159,8 @@ struct Session {
             return true;
         }
         if (!batchedThisTrial) return false;
+        // Do not pay for the same incompatible batch size on every click.
+        prefixBatchCap = fw::smallerBatch(prefixBatchCap);
         singleStepTrials = true;
         restartPending = true;
         return true;
@@ -1159,10 +1242,14 @@ struct Session {
             if (useAnchors && !died && tick > 0 && static_cast<std::size_t>(tick) > reference.size()) {
                 if (static_cast<std::size_t>(tick) == reference.size() + 1) {
                     reference.push_back(frame());
-                    if (!completed && tick == nextAnchor) captureAnchor();
+                    if (!completed) {
+                        if (tick == nextAnchor) captureAnchor();
+                        captureBank();
+                    }
                 } else {
                     useAnchors = false;
                     backup = {};
+                    baselineAnchors.clear();
                     anchorStatus = "CP: referencia";
                     releaseAnchor();
                 }
@@ -1185,7 +1272,16 @@ struct Session {
                 return;
             }
             if (died || completed || tick >= trialStop) {
-                if (restoredTrial) ++checkpointHits;
+                if (restoredTrial) {
+                    ++checkpointHits;
+                    skippedTicks += static_cast<unsigned>(restoredAt);
+                }
+                if (pendingAnchor.point) {
+                    if (anchor && restoredTrial && anchorTick < pendingAnchor.tick)
+                        backup = currentAnchor();
+                    installAnchor(pendingAnchor);
+                    pendingAnchor = {};
+                }
                 search.observe(!died && tick >= trialPress && (completed || !finishByCompletion));
                 // Reset only after returning from the engine's update call.
                 restartPending = true;
@@ -1235,8 +1331,8 @@ struct Session {
                     std::string eta = seconds ? fmt::format("Aprox. {}:{:02}", *seconds / 60, *seconds % 60)
                                               : "Estimando tiempo";
                     auto source = restoredTrial ? "Checkpoint" : anchorStatus;
-                    detail = fmt::format("{} {}  |  {}  |  {}  |  CP OK {}",
-                        label, speed, eta, source, checkpointHits);
+                    detail = fmt::format("{} {}  |  {}  |  {}  |  CP {}  |  {}s omitidos",
+                        label, speed, eta, source, checkpointHits, skippedTicks / fw::ticksPerSecond);
                 }
                 scanDetail->setString(detail.c_str());
                 scanDetail->setScale(std::min(.34f, width / std::max(1.f, scanDetail->getContentSize().width)));

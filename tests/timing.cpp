@@ -186,6 +186,11 @@ int main() {
     assert(cue.step(35, orb, false)->tick == 35);
     assert(!cue.press({36, air, {}}, true));
     assert(cue.step(37, floor, true)->tick == 36);
+    assert(!cue.press({40, air, {1,0}}, true));
+    for (int t=41; t<=48; ++t) assert(!cue.step(t, air, false));
+    auto expired = cue.step(49, rise, false);
+    assert(expired && expired->tick == 40 && expired->start.x == air.x);
+    assert(!cue.step(50, rise, false));
     for (int i=0; i<8; ++i) {
         constexpr int widths[] = {1, 2, 3, 4, 6, 8, 10, 11};
         assert(bucket(widths[i]) == i);
@@ -241,11 +246,11 @@ int main() {
     assert(pending.next(wide, 12, true) == -2 && pending.window.early == 1);
 
     for (bool turbo : {true, false}) {
-        assert(scanBatch(0, 80, 200, 300, 60, 48, 30, turbo, false) == (turbo ? 12 : 4));
+        assert(scanBatch(0, 80, 200, 300, 60, 48, 30, turbo, false) == (turbo ? turboPrefixBatch : 4));
         assert(scanBatch(0, 80, 200, 300, 60, 48, 30, turbo, true) == 1);
         for (int t = 0; t < 200; ++t) {
             int n = scanBatch(t, 80, 200, 300, 60, 48, t < 30 ? 30 : 123, turbo, false);
-            assert(n >= 1 && n <= (turbo ? 12 : 4));
+            assert(n >= 1 && n <= (turbo ? turboPrefixBatch : 4));
             for (int boundary : {29, 30, 48, 60, 79, 80, 122, 123, 196, 200})
                 if (t < boundary) assert(t + n <= boundary);
             if ((t >= 79 && t <= 82) || t >= 196 || (!turbo && t >= 79)) assert(n == 1);
@@ -254,6 +259,24 @@ int main() {
     assert(scanBatch(130, 80, 200, 300, 60, 48, 0, true, false) == 4);
     assert(scanBatch(130, 80, 200, 139, 60, 48, 0, true, false) == 1);
 
+    assert(scanBankLimit == 6 && bankInterval(240) == 240);
+    assert(bankInterval(240 * 240) == 8229);
+    assert(smallerBatch(turboPrefixBatch) == 12 && smallerBatch(12) == 4 && smallerBatch(4) == 1);
+    assert(scanBatch(0, 80, 200, 300, 60, 48, 30, true, false, 4) == 4);
+    assert(scanBatch(0, 80, 200, 300, 60, 48, 30, true, false, 1) == 1);
+    // Model a full-prefix fallback with frequent proof checks and inputs.
+    // Compare the number of outer engine update calls, not wall-clock time.
+    auto countCalls = [](int cap) {
+        int n = 0;
+        for (int t=0; t<14400;) {
+            int proof = (t/60+1)*60;
+            int nextInput = (t/80+1)*80;
+            t += scanBatch(t,14401,14600,14600,proof,0,nextInput,true,false,cap);
+            ++n;
+        }
+        return n;
+    };
+    assert(countCalls(turboPrefixBatch) < countCalls(12));
     ScanProgress progress;
     progress.start(169, 20);
     assert(!progress.remaining());
@@ -439,6 +462,13 @@ int main() {
     assert(detected.selectedStart >= 7175 && detected.selectedStart <= 7210);
     assert(firstAudibleMs(detected.wave).value() < 50);
     assert(pcm48(detected.wave).size() == (detected.wave.size()-44)/2);
+    auto trimmed = detected.wave;
+    trimCueLead(trimmed);
+    assert(validWave(trimmed) && firstAudibleMs(trimmed).value() <= 6);
+    assert(trimmed.size() < detected.wave.size());
+    auto fixedTrim = trimmed;
+    trimCueLead(fixedTrim);
+    assert(fixedTrim == trimmed);
     assert(!locateAudio(7000, 0, fakeDecoder, []{return true;}).error.empty());
     assert(!locateAudio(10000, 0, fakeDecoder, []{return false;}).error.empty());
 

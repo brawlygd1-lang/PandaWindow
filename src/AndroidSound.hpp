@@ -19,11 +19,14 @@ class AndroidSound {
         SLVolumeItf volume = nullptr;
         Buffer held;
         uint64_t order = 0;
+        bool critical = false;
+        bool running = false;
 
         void destroy() {
             if (object) (*object)->Destroy(object);
             object = nullptr; play = nullptr; queue = nullptr; volume = nullptr;
             held.reset();
+            running = critical = false;
         }
         ~Voice() { destroy(); }
         bool stop() {
@@ -34,7 +37,13 @@ class AndroidSound {
                 return false;
             }
             held.reset();
+            running = critical = false;
             return true;
+        }
+        bool start() {
+            if (running) return true;
+            running = play && (*play)->SetPlayState(play, SL_PLAYSTATE_PLAYING) == SL_RESULT_SUCCESS;
+            return running;
         }
         bool available() const {
             if (!held) return true;
@@ -99,35 +108,56 @@ public:
     bool warmup() {
         if (!initialize()) return false;
         int count = 0;
-        for (auto& v : voices) if (create(v)) ++count;
+        for (auto& v : voices) if (create(v)) {
+            // Open the stream before the first rhythm event. An empty
+            // buffer queue stays idle until PCM is enqueued.
+            v.start();
+            ++count;
+        }
         return count != 0;
     }
     void stop() {
         for (auto& v : voices) v.stop();
     }
-    std::string play(Buffer pcm, float gain) {
+    std::string play(Buffer pcm, float gain, bool critical = false) {
         if (!pcm || pcm->empty()) return "PCM vacio.";
         if (!(gain > 0.f)) return "Sube Volumen PandaWindow en ajustes.";
         Voice* chosen = nullptr;
-        for (auto& v : voices) {
+        // A new tight click supersedes the previous tight clip. Ordinary
+        // clicks never interrupt a tight clip, even if all players are busy.
+        if (critical) for (auto& v : voices) {
+            if (v.object && v.critical && !v.available()) {
+                chosen = &v;
+                break;
+            }
+        }
+        if (!chosen) for (auto& v : voices) {
             if (v.object && v.available()) { chosen = &v; break; }
         }
         if (!chosen) for (auto& v : voices) {
-            if (v.object && (!chosen || v.order < chosen->order)) chosen = &v;
+            if (v.object && !v.critical && (!chosen || v.order < chosen->order)) chosen = &v;
         }
         if (!chosen) {
+            bool havePlayer = false;
+            for (auto& v : voices) havePlayer |= v.object != nullptr;
+            // If there is no ordinary voice, dropping an ordinary sound
+            // is preferable to playing it later or interrupting 1/2f.
+            if (havePlayer) return {};
             if (!warmup()) return "Android no pudo abrir la salida de audio.";
             for (auto& v : voices) if (v.object) { chosen = &v; break; }
         }
         if (!chosen) return "No hay reproductor de audio disponible.";
         auto& v = *chosen;
-        if (!v.stop() && !create(v)) return "No se pudo reiniciar la salida Android.";
+        // An already drained queue does not need STOP -> CLEAR -> PLAY,
+        // which can add an Android mixer startup delay on every click.
+        if (!v.available() && !v.stop() && !create(v)) return "No se pudo reiniciar la salida Android.";
         auto millibel = static_cast<SLmillibel>(std::max(-9600.f, 2000.f * std::log10(std::min(gain, 1.f))));
         v.held = std::move(pcm);
         v.order = ++counter;
+        v.critical = critical;
         if ((*v.volume)->SetVolumeLevel(v.volume, millibel) != SL_RESULT_SUCCESS ||
             (*v.queue)->Enqueue(v.queue, v.held->data(), static_cast<SLuint32>(v.held->size() * sizeof(int16_t))) != SL_RESULT_SUCCESS ||
-            (*v.play)->SetPlayState(v.play, SL_PLAYSTATE_PLAYING) != SL_RESULT_SUCCESS) {
+            !v.start()) {
             v.destroy();
             return "Android no pudo iniciar el clip.";
         }

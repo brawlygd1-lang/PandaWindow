@@ -100,6 +100,19 @@ inline std::string prepareWave(std::string& wave) {
     return {};
 }
 
+// Align the attack without modifying the user's saved clip. Keep up to
+// five milliseconds of lead-in to avoid cutting its first transient.
+inline void trimCueLead(std::string& wave) {
+    auto first = firstAudibleMs(wave);
+    if (!first || *first <= 5) return;
+    auto frames = static_cast<std::size_t>(*first - 5) * waveRate(wave) / 1000;
+    wave.erase(44, frames * 2);
+    auto riff = static_cast<uint32_t>(wave.size() - 8);
+    auto data = static_cast<uint32_t>(wave.size() - 44);
+    std::memcpy(wave.data() + 4, &riff, 4);
+    std::memcpy(wave.data() + 40, &data, 4);
+}
+
 // All native players use one known format. The normalized WAV is retained
 // on disk, and converted to 48 kHz mono PCM once per load, not per click.
 inline std::vector<int16_t> pcm48(std::string_view wave) {
