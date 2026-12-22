@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Timing.hpp"
+#include "Showcase.hpp"
 
 #include <Geode/utils/file.hpp>
 #include <cmath>
@@ -11,15 +11,6 @@
 #include <string_view>
 
 namespace fw {
-struct Sample {
-    int tick;
-    float x;
-    float y;
-    float x2;
-    float y2;
-    bool dual;
-};
-
 struct Replay {
     int endTick = 0;
     bool completed = false;

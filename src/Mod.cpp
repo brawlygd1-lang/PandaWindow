@@ -76,12 +76,6 @@ fw::Sample sample(PlayLayer* play, int tick) {
     return {tick, p1.x, p1.y, p2.x, p2.y, play->m_gameState.m_isDualMode};
 }
 
-bool matches(fw::Sample const& a, fw::Sample const& b) {
-    constexpr float tolerance = 0.25f;
-    return a.dual == b.dual && std::abs(a.x - b.x) <= tolerance && std::abs(a.y - b.y) <= tolerance
-        && (!a.dual || (std::abs(a.x2 - b.x2) <= tolerance && std::abs(a.y2 - b.y2) <= tolerance));
-}
-
 ccColor4F rgba(ccColor3B color, float alpha = 1.f) {
     return {color.r / 255.f, color.g / 255.f, color.b / 255.f, alpha};
 }
@@ -202,6 +196,7 @@ struct Session {
         if (group->setPitch(appliedPitch) == FMOD_OK) scaledGroup = group;
     }
 
+    fw::ShowcaseMonitor monitor;
     fw::PracticeRecorder recorder;
     InputSnapshot deathState, restoredState, firstState, liveState;
 
@@ -214,7 +209,15 @@ struct Session {
     }
 
     std::string report() const {
-        return fmt::format("PandaWindow 1.5.0  |  P1\n{}\n{}\n{}\n{}\nT toque / K tecla / B boton\nS salto / M macro / Q cola",
+        if (mode == Mode::Showcase) {
+            if (replay.proof.empty()) return "Vista previa sin trayectoria de referencia.";
+            return fmt::format("Showcase  |  Tick {}\nMuestras con desvio: {} de {}\n"
+                "Primera diferencia: {}\nMaximo consecutivo: {}\nDiferencias en dual: {}",
+                tick, monitor.differences, monitor.checked,
+                monitor.differences ? std::to_string(monitor.firstTick) : std::string("-"),
+                monitor.longest, monitor.dualChanges);
+        }
+        return fmt::format("PandaWindow 1.5.1  |  P1\n{}\n{}\n{}\n{}\nT toque / K tecla / B boton\nS salto / M macro / Q cola",
             deathState.line("Muerte"), restoredState.line("Retorno"),
             firstState.line("Paso 1"), liveState.line("Ultimo"));
     }
@@ -366,6 +369,7 @@ struct Session {
         stepsWithoutTick = 0;
         runInput = 0;
         proofIndex = 0;
+        monitor = {};
         displayClick = 0;
         cues = {};
         clockMismatch = false;
@@ -972,6 +976,40 @@ struct Session {
         return true;
     }
 
+    void advanceShowcase(bool died, bool completed) {
+        while (!died && proofIndex < replay.proof.size() && replay.proof[proofIndex].tick <= tick) {
+            auto const& expected = replay.proof[proofIndex++];
+            auto actual = sample(owner, tick);
+            monitor.observe(expected, actual);
+            if (monitor.firstTick == expected.tick) {
+                log::info("Showcase tick {}: P1 ({}, {}) vs ({}, {}), P2 ({}, {}) vs ({}, {}), dual {} vs {}",
+                    tick, actual.x, actual.y, expected.x, expected.y, actual.x2, actual.y2,
+                    expected.x2, expected.y2, actual.dual, expected.dual);
+            }
+        }
+
+        auto step = fw::playbackStep(tick, replay.endTick, replay.completed, died, completed);
+        if (step == fw::PlaybackStep::Died || step == fw::PlaybackStep::Timeout) {
+            auto reason = died ? "Muerte" : "No llego a la meta";
+            auto detail = monitor.differences ? fmt::format(" | Primer desvio: {}", monitor.firstTick) : std::string{};
+            conclude(fmt::format("{} en tick {}{}", reason, tick, detail), true);
+            return;
+        }
+        bool finished = step == fw::PlaybackStep::Finished;
+        finishStepCues(finished);
+        if (hasMeasurements && trailEnabled && tick % 3 == 0 && (trail.empty() || trail.back().tick < tick)) {
+            trail.push_back({tick, levelPoint(owner->m_player1)});
+        }
+        if (finished) {
+            if (monitor.differences || tick != replay.endTick) {
+                log::info("Showcase ended at {}/{} ticks, {} of {} samples differed, longest streak {}",
+                    tick, replay.endTick, monitor.differences, monitor.checked, monitor.longest);
+            }
+            conclude(hasMeasurements ? "" : "Vista previa terminada. Pausa para medir.", false);
+            if (!completed) owner->pauseGame(false);
+        }
+    }
+
     void afterStep() {
         if (clockMismatch) {
             if (restartTrialSingleStep()) return;
@@ -994,8 +1032,14 @@ struct Session {
             return;
         }
 
+        if (mode == Mode::Showcase) {
+            advanceShowcase(died, completed);
+            return;
+        }
+
+        // Only measurement can reject a run based on its reference samples.
         bool unmodifiedPrefix = mode == Mode::Trial && tick < trialChange;
-        if ((mode == Mode::Baseline && !referenceNeedsProof) || mode == Mode::Showcase || unmodifiedPrefix) {
+        if ((mode == Mode::Baseline && !referenceNeedsProof) || unmodifiedPrefix) {
             while (!died && proofIndex < replay.proof.size() && replay.proof[proofIndex].tick <= tick) {
                 if (!matches(replay.proof[proofIndex++], sample(owner, tick))) {
                     if (restartTrialSingleStep()) return;
@@ -1038,23 +1082,6 @@ struct Session {
                 search.observe(!died && tick >= trialPress && (completed || !finishByCompletion));
                 // Reset only after returning from the engine's update call.
                 restartPending = true;
-            }
-        } else if (mode == Mode::Showcase) {
-            bool strict = !referenceNeedsProof;
-            int endLimit = replay.endTick;
-            if (!strict && replay.completed) endLimit = std::min(fw::maxTicks, endLimit + 2 * fw::ticksPerSecond);
-            if (died || (strict && completed && (!replay.completed || tick != replay.endTick))
-                || (tick >= endLimit && replay.completed && !completed)) {
-                conclude(fmt::format("La reproduccion fallo en el tick {}.", tick), true);
-                return;
-            }
-            finishStepCues(completed || tick >= endLimit);
-            if (hasMeasurements && trailEnabled && tick % 3 == 0 && (trail.empty() || trail.back().tick < tick)) {
-                trail.push_back({tick, levelPoint(owner->m_player1)});
-            }
-            if (completed || tick >= endLimit) {
-                conclude(hasMeasurements ? "" : "Vista previa terminada. Pausa para medir.", false);
-                if (!completed) owner->pauseGame(false);
             }
         }
     }
@@ -1781,6 +1808,9 @@ private:
                 addButton(Action::Save, "Guardar tramo", {93.f, 93.f}, !session.waitingRetry);
                 addButton(Action::Report, "Diagnostico", {247.f, 93.f}, true);
                 addButton(Action::Stop, "Detener", {170.f, 45.f}, true);
+            } else if (session.mode == Mode::Showcase) {
+                addButton(Action::Stop, "Detener", {93.f, 76.f}, true);
+                addButton(Action::Report, "Diagnostico", {247.f, 76.f}, true);
             } else {
                 addButton(Action::Stop, "Detener", {170.f, 76.f}, true);
             }

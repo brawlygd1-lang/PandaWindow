@@ -1,3 +1,4 @@
+#include "../src/Showcase.hpp"
 #include "../src/Practice.hpp"
 #include "../src/Cues.hpp"
 #include "../src/Scan.hpp"
@@ -8,6 +9,50 @@
 
 int main() {
     using namespace fw;
+    // A sparse mismatch, even at a dual transition, must not cancel Showcase.
+    {
+        Sample saved{60, 50.f, 70.f, 20.f, 80.f, false};
+        Sample now = saved;
+        ShowcaseMonitor monitor;
+        now.x += .25f;
+        assert(matches(saved, now));
+        monitor.observe(saved, now);
+        now.x += .01f;
+        assert(!matches(saved, now)); // measurement still rejects this sample
+        saved.tick = now.tick = 120;
+        monitor.observe(saved, now);
+        saved.tick = now.tick = 180;
+        now.dual = true;
+        monitor.observe(saved, now);
+        assert(monitor.firstTick == 120 && monitor.dualChanges == 1 && monitor.longest == 2);
+        saved.dual = true;
+        now.x = saved.x;
+        monitor.observe(saved, now);
+        assert(!monitor.consecutive);
+        now.y2 += 4;
+        assert(!matches(saved, now));
+        monitor.observe(saved, now);
+        assert(monitor.checked == 5 && monitor.differences == 3 && monitor.longest == 2);
+        monitor = {};
+        assert(!monitor.checked && !monitor.firstTick);
+
+        constexpr int end = 240 * ticksPerSecond;
+        for (int t = 1; t <= end; ++t) {
+            if (t % 60 == 0) {
+                saved.tick = now.tick = t;
+                monitor.observe(saved, now);
+            }
+            assert(playbackStep(t, end, true, false, false) == PlaybackStep::Playing);
+        }
+        assert(monitor.differences == end / 60);
+        assert(playbackStep(end - 1, end, true, false, true) == PlaybackStep::Finished);
+        assert(playbackStep(end + 1, end, true, false, true) == PlaybackStep::Finished);
+        assert(playbackStep(end, end, false, false, false) == PlaybackStep::Finished);
+        assert(playbackStep(120, end, true, true, false) == PlaybackStep::Died);
+        assert(playbackStep(end, end, false, true, true) == PlaybackStep::Died);
+        assert(playbackStep(end + 480, end, true, false, false) == PlaybackStep::Timeout);
+        assert(playbackStep(maxTicks, maxTicks, true, false, false) == PlaybackStep::Timeout);
+    }
 
     std::vector<Input> macro{
         {4, 1, true, true}, {5, 1, false, true}, {7, 1, true, false},

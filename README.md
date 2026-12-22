@@ -2,7 +2,13 @@
 
 Mod de **Geode 6.1.0** para **Geometry Dash 2.2091**. Graba niveles clásicos en práctica, prueba los márgenes de sus pulsaciones y reproduce la ruta en modo normal con círculos numerados, estela y un contador por rangos.
 
-## Controles de la versión 1.5.0
+## Cambios de la versión 1.5.1
+
+- En **Showcase**, una diferencia de posición o de modo dual queda registrada en **Pausa → Frame Windows → Diagnostico**. La reproducción sigue con las pulsaciones originales y las colisiones de GD. El mod no mueve al jugador para corregir la ruta. Si la ruta cambia, las ventanas visibles siguen siendo las medidas en la original.
+- Una muerte real detiene la reproducción. En una macro completa, el juego puede alcanzar la meta hasta dos segundos después del tick previsto, dentro del límite de diez minutos. Un tramo parcial sigue terminando en su tick guardado.
+- **Medir** mantiene su verificación estricta para evitar que se mezclen resultados de rutas distintas.
+
+## Controles
 
 - En **Pausa → Frame Windows**, la barra **Práctica** ajusta la velocidad de grabación del 10 al 100 % en pasos de 5 %. Empieza al 100 %. También puedes cambiarla mientras grabas. La canción de práctica baja de tono al ralentizarse. La macro conserva los tiempos del juego y el Showcase se reproduce a velocidad normal. Evita combinarlo con otro control de velocidad.
 - **Reiniciar** desde la pausa durante el Showcase vuelve al 0 % con la misma macro y limpia círculos y contadores. Durante **Grabar práctica**, ese botón descarta la ruta en curso y vuelve a grabar desde cero. Una muerte normal sigue usando el checkpoint de práctica. Usa **Detener** para salir.
