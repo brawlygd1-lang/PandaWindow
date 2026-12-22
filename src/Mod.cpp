@@ -136,9 +136,11 @@ std::string defaultPath(int band) {
     return (Mod::get()->getResourcesDir() / fmt::format("window-{}.wav", fw::bucket(band + 1))).string();
 }
 
-// Keep a per-width pointer on disk as well as the Geode saved value, so a
-// force-close after saving doesn't discard the assignment. Read v1.5.0/1
-// values when no new pointer has been written.
+std::filesystem::path wavePath(std::string const& name) {
+    return std::filesystem::u8path((Mod::get()->getSaveDir() / name).string());
+}
+
+// Persist the assignment immediately, even if the game is later force-closed.
 auto slotPath(int band) {
     return Mod::get()->getSaveDir() / fmt::format("sound-slot-{}.txt", band);
 }
@@ -161,7 +163,7 @@ bool setCustomSound(int band, std::string const& name) {
     mod->setSavedValue<std::string>(customKey(band), name);
     if (!old.empty() && old != name) {
         std::error_code ec;
-        std::filesystem::remove(mod->getSaveDir() / old, ec);
+        std::filesystem::remove(wavePath(old), ec);
     }
     return true;
 }
@@ -821,7 +823,7 @@ struct Session {
                 sounds[i] = defaultPath(band);
                 auto name = customName(band);
                 if (!name.empty()) {
-                    auto error = voices[i].load(fw::readWave(Mod::get()->getSaveDir() / name));
+                    auto error = voices[i].load(fw::readWave(wavePath(name)));
                     if (!error.empty()) audioError(band, error);
                 }
                 if (!voices[i].sample) FMODAudioEngine::sharedEngine()->preloadEffect(sounds[i]);
@@ -1645,7 +1647,7 @@ class CutPopup final : public Popup {
             message("Original  |  Escuchar o elegir archivo");
             return;
         }
-        auto error = preview.load(fw::readWave(Mod::get()->getSaveDir() / name));
+        auto error = preview.load(fw::readWave(wavePath(name)));
         if (error.empty()) error = preview.play();
         message(error.empty() ? "Personalizado  |  Reproduciendo recorte guardado" : error);
     }
@@ -1657,7 +1659,7 @@ class CutPopup final : public Popup {
             return;
         }
         auto name = fmt::format("cue-{}-{:016x}.wav", band, fw::fingerprint(cached));
-        auto dest = Mod::get()->getSaveDir() / name;
+        auto dest = wavePath(name);
         auto prior = customName(band);
         if (fw::readWave(dest) != cached && !fw::writeWave(dest, cached)) {
             message("No se pudo verificar el archivo.");
