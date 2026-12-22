@@ -2,6 +2,15 @@
 
 Mod de **Geode 6.1.0** para **Geometry Dash 2.2091**. Graba niveles clásicos en práctica, prueba los márgenes de sus pulsaciones y reproduce la ruta en modo normal con círculos numerados, estela y un contador por rangos.
 
+## Versión 1.7.0
+
+- En **Grabar práctica**, Reiniciar usa el último checkpoint disponible y mantiene la grabación. En **Showcase**, Reiniciar reproduce la misma macro desde el 0 %.
+- **Medir** detecta en qué forma estaba el jugador al soltar el botón. En wave prueba también la soltada, dejando fija la pulsación. **R1** identifica una soltada de un tick y **R2** una de dos. Las soltadas y las pulsaciones suman en la misma tabla y usan los mismos sonidos. El rango de clics conserva su numeración original. En dual compartido se evalúa una sola soltada si al menos un jugador está en wave.
+- Al actualizar desde 1.6.0, usa **Medir** una vez sobre la misma macro para añadir las soltadas. Las mediciones compatibles de pulsaciones se recuperan por su número original. El CSV usa la columna `event` para distinguir `press` y `wave_release`.
+- El botón **Tabla** debajo del control de tamaño cambia entre seis posiciones. La elección queda guardada.
+- Solo se muestran, cuentan, exportan y reproducen ventanas confirmadas de 1 a 10. El motor comprueba ticks consecutivos, sin muestreo de extremos. Con **Medición rápida** se detiene al confirmar once válidos. El radio predeterminado de 12 cubre las ventanas de interés.
+- En Turbo se agrupan hasta 16 pasos entre eventos después del cambio ensayado, antes 4. Se respetan los límites de los inputs y se vuelve a pasos individuales ante cambios de tiempo inesperados. Durante la medición se oculta la capa de objetos que está detrás del panel y se intenta recuperar otro checkpoint si falla uno local. El presupuesto por cuadro y el horizonte se mantienen. Una ruta con mucha wave puede necesitar más pruebas por las nuevas soltadas.
+
 ## Versión 1.6.0
 
 - Audio y contadores se disparan una sola vez en el tick de la pulsación medida. Las ventanas exactas de 1 o 2 ticks no esperan a que el cubo despegue. Las demás marcas pueden alinearse visualmente hasta 8 ticks, sin retrasar el sonido.
@@ -30,9 +39,9 @@ Los clips personalizados se precargan en memoria al iniciar el Showcase. El repr
 ## Controles
 
 - En **Pausa → Frame Windows**, la barra **Práctica** ajusta la velocidad de grabación del 10 al 100 % en pasos de 5 %. Empieza al 100 %. También puedes cambiarla mientras grabas. La canción de práctica baja de tono al ralentizarse. La macro conserva los tiempos del juego y el Showcase se reproduce a velocidad normal. Evita combinarlo con otro control de velocidad.
-- **Reiniciar** desde la pausa durante el Showcase vuelve al 0 % con la misma macro y limpia círculos y contadores. Durante **Grabar práctica**, ese botón descarta la ruta en curso y vuelve a grabar desde cero. Una muerte normal sigue usando el checkpoint de práctica. Usa **Detener** para salir.
+- **Reiniciar** desde la pausa durante el Showcase vuelve al 0 % con la misma macro y limpia círculos y contadores. Durante **Grabar práctica**, ese botón vuelve al último checkpoint disponible. Una muerte normal sigue usando el checkpoint de práctica. Usa **Detener** para salir.
 - La barra **Contadores** permite elegir entre 70 y 200 %. La separación de las filas se adapta al tamaño. Si los ocultaste en los ajustes, activa **Mostrar contadores en Showcase**.
-- **Sonidos** permite ajustar cada margen de 1 a 10 frames y el grupo de 11 o más por separado. Los contadores conservan sus ocho colores. Elige uno y pulsa **Escuchar** para oír el sonido actual o **Usar original** para restaurar solo ese rango. El mod incluye seis notas de metalófono y dos impactos originales.
+- **Sonidos** permite ajustar cada margen de 1 a 10 frames por separado. Los contadores usan siete colores. Elige uno y pulsa **Escuchar** para oír el sonido actual o **Usar original** para restaurar solo ese rango. El mod incluye cinco notas de metalófono y dos impactos originales.
 - En Android, **Elegir archivo** admite audio y videos locales. Prueba WAV, MP3, OGG, FLAC, AAC, M4A, MP4, MKV o WebM. Se usa la primera pista de audio y la compatibilidad depende del códec del teléfono. En Windows usa un archivo de audio compatible con FMOD.
 - Ajusta **Inicio** y **Duración**. **Zoom** amplía la zona en torno al inicio elegido. Los botones + y − mueven 10 ms. **Escuchar** reproduce la selección. **Guardar** instala solo el recorte, de hasta cinco segundos, para el próximo Showcase. El archivo de origen queda intacto. Para editar de nuevo selecciona el original. El ajuste general **Sonido de frame window** debe estar activo para oír los efectos durante la reproducción.
 - Para niveles largos, **Medir** reutiliza la macro, modifica solo los eventos afectados y conserva hasta seis puntos de referencia y dos checkpoints cercanos. Si falla el reciente, prueba el anterior antes de volver al inicio. Con 400 clics o más agrupa hasta 16 resultados por escritura y sigue guardando al completar un clic tras un segundo. Turbo conserva los límites de la versión anterior.
@@ -42,7 +51,7 @@ Los clips personalizados se precargan en memoria al iniciar el Showcase. El repr
 - **Turbo al medir** viene activado. Solo durante **Medir**, el mod dedica más tiempo por cuadro a simular el nivel y agrupa pasos de física entre eventos. Conserva la rejilla de 240 ticks por segundo. La práctica y el Showcase mantienen su velocidad habitual.
 - **Turbo 6.0x**, por ejemplo, significa que el juego simuló seis segundos por cada segundo real durante la última muestra. Cada clic requiere varias pruebas. El tiempo total depende del nivel, del celular y de cuánto recorrido se pueda reutilizar.
 - **CP OK** cuenta las pruebas terminadas desde un checkpoint interno. **Inicio** puede aparecer en los primeros clics. Si falla un checkpoint, el panel indica el motivo, se repite la variante pendiente desde otro punto o desde el inicio y se prueban otros puntos más adelante. **Acelerar con checkpoints internos** controla esta función.
-- La barra cuenta los clics terminados, incluidos los ya guardados. El tiempo aproximado aparece tras tres clics nuevos y excluye las pausas. El mod guarda el progreso cada cuatro clics (16 en macros de 400 clics o más) o al terminar un clic tras un segundo, y también al pausar, detener o salir. Para continuar, pulsa **Medir** con la misma macro, radio, horizonte y ajustes de soltada y medición rápida. Puedes cambiar Turbo y conservar los resultados anteriores.
+- La barra cuenta los clics terminados, incluidos los ya guardados. El tiempo aproximado aparece tras tres clics nuevos y excluye las pausas. El mod guarda el progreso cada 32 eventos o al terminar un clic tras un segundo, y también al pausar, detener o salir. Para continuar, pulsa **Medir** con la misma macro, radio, horizonte y ajustes de soltada y medición rápida. Puedes cambiar Turbo y conservar los resultados anteriores.
 - Si el celular se calienta o la pausa tarda en responder, reduce **Tiempo de medicion por cuadro** o desactiva Turbo. Con Turbo el presupuesto base se multiplica por cuatro hasta un máximo de 24 ms, con 20 ms por defecto. El límite se comprueba entre operaciones y un reinicio puede tardar más. Para parar usa **Pausa → Frame Windows → Detener**.
 
 ## Grabación y reproducción
@@ -65,12 +74,12 @@ Los jobs usan el SDK declarado en `mod.json` y una revisión fija de los binding
 ## Grabar y mostrar
 
 1. Juega un nivel clásico oficial, online o local desde el inicio. El botón **Frame Windows** está en la esquina inferior derecha de la pausa.
-2. Elige **Grabar practica**. Esto activa práctica y empieza a registrar desde el 0 %. Al morir se vuelve al checkpoint. **Reiniciar** en pausa vuelve al inicio sin desactivar la grabación. Se descarta la parte fallida y se registran las órdenes del juego al reaparecer. Llegar al final guarda la macro automáticamente. Para guardar antes, usa **Pausa → Frame Windows → Guardar tramo**.
+2. Elige **Grabar practica**. Esto activa práctica y empieza a registrar desde el 0 %. Al morir se vuelve al checkpoint. **Reiniciar** en pausa usa el checkpoint actual si existe, sin desactivar la grabación. Se descarta la parte fallida y se registran las órdenes del juego al reaparecer. Llegar al final guarda la macro automáticamente. Para guardar antes, usa **Pausa → Frame Windows → Guardar tramo**.
 3. Si ya tienes una macro del mismo nivel, puedes usar **Importar** con un archivo GDR en JSON (`.gdr.json` o `.gdr` con contenido JSON). El mod comprueba que llega al final antes de guardarla. Usa la misma versión del nivel y sus objetos. Los formatos binarios y las correcciones de posición específicas de otros bots quedan fuera de este importador.
 4. Elige **Showcase** para revisar la macro de corrido en modo normal. Las ventanas que ya mediste muestran círculos, contador y un click sonoro que usa el volumen de PandaWindow. El juego marca la reproducción automática como prueba. Puedes capturarla con el grabador de pantalla de tu Samsung.
 5. Abre **Frame Windows → Medir** para calcular ventanas. El mod verifica una vez la ruta en modo normal y luego prueba variantes de los clicks de la macro guardada. Si falla la ruta original, muestra el tick de la muerte. Al terminar la medición se abre la pausa. Vuelve a **Frame Windows** para ver el resultado y elegir **Showcase**. **Detener** conserva las mediciones ya terminadas. Para medir por partes, usa **Medir desde el click** y **Medir hasta el click** con el mismo radio, horizonte y ajuste de soltada.
 
-**Medicion rapida** confirma hasta 11 ticks válidos por click. Desactívala si necesitas probar el radio completo. **Tiempo de medicion por cuadro** regula cuánto tiempo se dedica a simular en cada cuadro. **Exportar CSV** guarda los resultados de cada click.
+**Medicion rapida** confirma hasta 11 ticks válidos por click. Desactívala si necesitas probar el radio completo. **Tiempo de medicion por cuadro** regula cuánto tiempo se dedica a simular en cada cuadro. **Exportar CSV** guarda las ventanas confirmadas de 1 a 10.
 
 Al grabar, el juego recibe las pulsaciones directamente. Si mantienes el dedo sobre la pantalla, se respeta el comportamiento de la práctica normal. Puedes ocultar **Mostrar REC al grabar** y **Mostrar contadores en Showcase** en los ajustes. La medición usa reinicios reales del nivel y puede sumar intentos. El panel de medición cubre la partida mientras se prueban los márgenes.
 
@@ -80,7 +89,7 @@ Cada nivel se identifica por sus datos. Guardar otra grabación o importar una m
 
 - Un tick de la rejilla de medición corresponde a **1/240 s**, aproximadamente **4,17 ms**. El video puede quedar a 60 FPS aunque el número del HUD use ticks de 240 TPS.
 - Si un click admite **2 ticks antes** y **1 tick después**, su ventana es **4 ticks** al incluir el tick de referencia. El CSV muestra ambos márgenes.
-- Un **+** significa que el radio configurado dejó al menos un extremo sin comprobar. Por ejemplo, **25+** indica un mínimo de 25 ticks consecutivos válidos.
+- Si el radio deja un extremo sin comprobar, se oculta la ventana incompleta. Usa un radio de al menos 10 para distinguir las ventanas de 1 a 10.
 - Por defecto, el mod prueba hasta **180 ticks (0,75 s)** tras el click. Con **Horizonte = 0**, prueba hasta el final de la macro. La prueba hasta el final puede tardar bastante. El detector cuenta la ventana continua alrededor del click grabado.
 - El ajuste **Mantener duracion de la pulsacion** mueve juntos el click y su soltada. Con el ajuste apagado, la soltada conserva su tick. La elección cambia qué estás midiendo, especialmente en nave y wave.
 - Para un replay reproducible, usa la misma versión del nivel y desactiva mods que alteren la física o el despacho de inputs, como CBF, el speedhack y noclip. El mod usa las colisiones de GD y detiene el análisis si detecta que la referencia pierde sincronía.

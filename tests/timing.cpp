@@ -10,6 +10,57 @@
 
 int main() {
     using namespace fw;
+    // Both lanes, overlapping holds and duplicate ups. Each release
+    // has its own range and keeps the press's original range selection.
+    {
+        std::vector<Input> route{{2,1,true,true},{4,1,false,true},{7,1,true,false},
+            {8,1,true,false},{9,1,false,false},{10,1,true,true},{11,1,true,false}};
+        auto edges = findClicks(route, 30, true, true);
+        assert(edges.size() == 6);
+        assert(edges[0].release == 2 && edges[1].release == 4);
+        assert(edges[2].lift && edges[2].press == 2 && !edges[2].release && edges[2].number == 1);
+        assert(edges[2].earliest == -4 && edges[2].latest == 0);
+        assert(edges[3].lift && edges[3].number == 2 && edges[3].press == 4);
+        assert(inRange(edges[3],2,2) && !inRange(edges[2],2,2));
+        assert(edges[5].lift && edges[5].earliest == 0 && edges[5].latest == 19);
+        auto changed = trialInputs(route,edges[2],-4);
+        assert(changed[0].tick==2 && changed[1].tick==3 && !changed[1].down && changed[2].tick==4);
+        assert(trialInputs(route, edges[2], -5).empty());
+        assert(trialInputs(route, edges[2], 1).empty());
+        assert(trialEnd(route, edges[2], -1, 5, 30)==12);
+        Window ignored;
+        ignored.disposition = Disposition::NonWave;
+        assert(!ignored.visible());
+        for (int width=1; width<=121; ++width) {
+            Window w{width-1,0};
+            assert(w.visible()==(width<=10));
+            w.earlyCapped = true;
+            assert(!w.visible());
+        }
+        for (int slot=0; slot<6; ++slot) for (int percent: {70,100,200}) {
+            float y = 0;
+            for (int row=0; row<7; ++row) {
+                auto p = counterPosition(slot,percent,640,320,row);
+                assert(p.y>y && p.y<280 && p.x==(slot%2 ? 628.f : 12.f));
+                assert(p.right==bool(slot%2));
+                y = p.y;
+            }
+        }
+        assert(rescuePoint(1000,0)==760 && rescuePoint(1000,750)==0);
+        // Even a disconnected island at +/- 5 cannot hide a tight edge.
+        for (int e=0;e<=12;++e) for(int l=0;l<=12;++l) {
+            Search exact;
+            Click edge{0,{},-13,13,1,true};
+            int left=0,right=0;
+            while(auto offset=exact.next(edge,12,true)){
+                if (*offset<0) { ++left; assert(*offset == -left); }
+                else { ++right; assert(*offset == right); }
+                exact.observe(*offset >= -e && *offset <= l);
+            }
+            assert(exact.window.width()==std::min(e+l+1,11));
+            assert(exact.window.visible()==(e+l+1<=10));
+        }
+    }
     // A sparse mismatch, even at a dual transition, must not cancel Showcase.
     {
         Sample saved{60, 50.f, 70.f, 20.f, 80.f, false};
@@ -256,7 +307,7 @@ int main() {
             if ((t >= 79 && t <= 82) || t >= 196 || (!turbo && t >= 79)) assert(n == 1);
         }
     }
-    assert(scanBatch(130, 80, 200, 300, 60, 48, 0, true, false) == 4);
+    assert(scanBatch(130, 80, 200, 300, 60, 48, 0, true, false) == turboTrialBatch);
     assert(scanBatch(130, 80, 200, 139, 60, 48, 0, true, false) == 1);
 
     assert(scanBankLimit == 6 && bankInterval(240) == 240);

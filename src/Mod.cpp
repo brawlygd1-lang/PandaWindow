@@ -30,11 +30,11 @@ constexpr int sampleEvery = 60;
 enum class Mode { Idle, Record, Baseline, Trial, Showcase };
 enum class Action { Record, Save, Analyze, Showcase, Import, Export, Stop, Report, Audio };
 
-const std::array<ccColor3B, 8> colors{{
+const std::array<ccColor3B, 7> colors{{
     {255, 106, 101}, {255, 170, 90}, {255, 226, 109}, {241, 241, 251},
-    {133, 245, 161}, {105, 209, 255}, {179, 153, 255}, {180, 201, 207}
+    {133, 245, 161}, {105, 209, 255}, {179, 153, 255}
 }};
-constexpr std::array<char const*, 8> bands{"1", "2", "3", "4", "5-6", "7-8", "9-10", "11+"};
+constexpr std::array<char const*, 7> bands{"1", "2", "3", "4", "5-6", "7-8", "9-10"};
 
 struct TrailPoint {
     int tick;
@@ -44,6 +44,7 @@ struct Marker {
     int tick;
     CCPoint position;
     fw::Window window;
+    bool lift = false;
 };
 
 fw::Options settings() {
@@ -126,9 +127,9 @@ unsigned playerState(PlayerObject* p) {
         | (unsigned(p->m_isSwing) << 10) | (unsigned(p->m_jumpBuffered) << 11);
 }
 
-// A quick scan can prove widths 1..10 and the open-ended 11+ group.
+// Only exact windows up to ten get a cue.
 // Counter colors stay grouped even when the adjacent clicks sound different.
-constexpr std::array<char const*, 11> soundWidths{"1","2","3","4","5","6","7","8","9","10","11+"};
+constexpr std::array<char const*, 10> soundWidths{"1","2","3","4","5","6","7","8","9","10"};
 std::string customKey(int band) {
     return fmt::format("custom-window-{}", band);
 }
@@ -291,7 +292,7 @@ struct Session {
                 monitor.differences ? std::to_string(monitor.firstTick) : std::string("-"),
                 monitor.longest, monitor.dualChanges, audio);
         }
-        return fmt::format("PandaWindow 1.6.0  |  P1\n{}\n{}\n{}\n{}\nT toque / K tecla / B boton\nS salto / M macro / Q cola",
+        return fmt::format("PandaWindow 1.7.0  |  P1\n{}\n{}\n{}\n{}\nT toque / K tecla / B boton\nS salto / M macro / Q cola",
             deathState.line("Muerte"), restoredState.line("Retorno"),
             firstState.line("Paso 1"), liveState.line("Ultimo"));
     }
@@ -330,6 +331,9 @@ struct Session {
     std::uint64_t skippedTicks = 0;
     int restoredAt = 0;
     int failedCaptureTick = -1;
+    int rescueTick = 0;
+    bool rescueUsed = false;
+    bool batchWarp = false;
     bool useAnchors = false, restoredTrial = false, retryFromStart = false;
     CCLayerColor* barTrack = nullptr;
     CCLayerColor* barFill = nullptr;
@@ -355,6 +359,18 @@ struct Session {
     bool showCounts = true;
     bool graphicsVisible = false;
     int plottedScale = 0;
+    int countSlot = 0;
+    std::vector<unsigned char> waveEdges;
+    std::vector<int> warpChanges;
+    float lastWarp = 1.f;
+    Ref<CCLayer> coveredObjects = nullptr;
+
+    void restoreDrawing() {
+        if (coveredObjects) {
+            coveredObjects->setVisible(true);
+            coveredObjects = nullptr;
+        }
+    }
     Clock::time_point messageUntil{};
     bool singleStepTrials = false;
     bool batchedThisTrial = false;
@@ -376,10 +392,10 @@ struct Session {
     CCLayerColor* statusBackdrop = nullptr;
     CCLabelBMFont* status = nullptr;
     CCDrawNode* draw = nullptr;
-    std::array<CCLabelBMFont*, 8> counts{};
+    std::array<CCLabelBMFont*, 7> counts{};
     std::array<CCLabelBMFont*, 32> markerText{};
-    std::array<int, 8> totals{};
-    std::array<int, 8> renderedTotals{};
+    std::array<int, 7> totals{};
+    std::array<int, 7> renderedTotals{};
     std::deque<TrailPoint> trail;
     std::deque<Marker> markers;
     std::string message;
@@ -440,7 +456,7 @@ struct Session {
         status->setAnchorPoint({0.5f, 0.5f});
         status->setZOrder(4);
         for (std::size_t i = 0; i < counts.size(); ++i) {
-            counts[i] = label({12.f, size.height - 56.f - 14.f * static_cast<float>(7 - i)}, 0.36f);
+            counts[i] = label({12.f, size.height - 56.f - 14.f * static_cast<float>(6 - i)}, 0.36f);
             counts[i]->setColor(colors[i]);
         }
         for (auto*& node : markerText) {
@@ -478,17 +494,22 @@ struct Session {
     }
 
     void clearScan() {
+        restoreDrawing();
         releaseAnchor();
         backup = {};
         pendingAnchor = {};
         baselineAnchors.clear();
         bankNext = bankSpacing = 0;
+        rescueTick = 0;
+        rescueUsed = batchWarp = false;
         failedCaptureTick = -1;
         prefixBatchCap = fw::turboPrefixBatch;
         skippedTicks = 0;
         std::vector<ScanFrame>().swap(reference);
         useAnchors = retryFromStart = false;
         turbo = false;
+        warpChanges.clear();
+        lastWarp = 1.f;
         recovery = {};
         rate = {};
         checkpointHits = nextAnchor = 0;
@@ -544,11 +565,14 @@ struct Session {
         }
         if (retryFromStart || !recovery.ready(currentClick)) {
             if (anchor && anchorTick <= target) nextAnchor = anchorTick;
+            if (rescueTick > nextAnchor && rescueTick <= target) nextAnchor = rescueTick;
             return;
         }
         nextAnchor = target;
         constexpr unsigned busy = 1u | (1u << 3) | (1u << 11);
-        int limit = std::max({1, nextAnchor - 120, anchorTick});
+        // For wave releases a held button is expected. Prefer a checkpoint
+        // near the event, restoring the recorded hold before the proof.
+        int limit = std::max({1, nextAnchor - (click.lift ? 12 : 120), anchorTick});
         for (int t = nextAnchor; t >= limit && static_cast<std::size_t>(t) <= reference.size(); --t) {
             auto const& f = reference[t-1];
             if (!((f.state | f.state2) & busy)) {
@@ -668,6 +692,8 @@ struct Session {
             anchorStatus = "CP anterior";
         }
         backup = {};
+        rescueTick = rescueUsed ? 0 : fw::rescuePoint(rejected, anchorTick);
+        rescueUsed = true;
         recovery.reject(currentClick);
         retryFromStart = true;
         singleStepTrials = false;
@@ -755,6 +781,7 @@ struct Session {
     }
 
     void detach() {
+        restoreDrawing();
 #ifdef __ANDROID__
         fw::AndroidSound::get().stop();
 #endif
@@ -833,16 +860,18 @@ struct Session {
         replay = std::move(*stored);
         replayKey = fw::fingerprint(fw::encode(replay));
         options = settings();
-        clicks = fw::findClicks(replay.inputs, replay.endTick, options.moveRelease);
-        results = fw::readResults(key, replayKey, options, clicks.size());
+        clicks = fw::findClicks(replay.inputs, replay.endTick, options.moveRelease, true);
+        results = fw::readResults(key, replayKey, options, clicks);
         if (clicks.empty()) {
             say("La macro no tiene pulsaciones de salto.");
             return false;
         }
         if (analyzing) {
-            currentClick = static_cast<std::size_t>(options.first - 1);
-            scanEnd = options.last == 0 ? clicks.size() : std::min(clicks.size(), static_cast<std::size_t>(options.last));
-            if (currentClick >= scanEnd) {
+            currentClick = 0;
+            scanEnd = clicks.size();
+            if (std::none_of(clicks.begin(), clicks.end(), [this](auto const& c) {
+                return fw::inRange(c, options.first, options.last);
+            })) {
                 say("El rango de clicks no existe en esta macro.");
                 return false;
             }
@@ -888,6 +917,7 @@ struct Session {
         clearScan();
         if (!load(action == Action::Analyze)) return;
         if (action == Action::Analyze) {
+            waveEdges.assign(replay.inputs.size(), 0);
             prepareProgress();
             if (currentClick == scanEnd) {
                 say("Rango ya medido. Elige Showcase.");
@@ -909,6 +939,8 @@ struct Session {
             planAnchor();
         }
 
+        countSlot = std::clamp(Mod::get()->getSavedValue<int>("count-slot", 0), 0, 5);
+        plottedScale = 0;
         countScale = std::clamp(Mod::get()->getSavedValue<int>("count-percent", 100), 70, 200);
         showCounts = Mod::get()->getSettingValue<bool>("show-counts");
         trailEnabled = Mod::get()->getSettingValue<bool>("trail");
@@ -952,11 +984,42 @@ struct Session {
 
     void prepareProgress() {
         trial.reset(replay.inputs);
-        auto first = currentClick;
-        auto existing = std::count_if(results.begin() + first, results.begin() + scanEnd,
-            [](auto const& value) { return value.has_value(); });
-        progress.start(scanEnd - first, existing);
-        while (currentClick < scanEnd && results[currentClick]) ++currentClick;
+        currentClick = scanEnd;
+        std::size_t total = 0, existing = 0;
+        for (std::size_t i = 0; i < scanEnd; ++i) {
+            if (!fw::inRange(clicks[i], options.first, options.last)) continue;
+            if (results[i] && results[i]->disposition == fw::Disposition::NonWave) continue;
+            ++total;
+            if (results[i]) ++existing;
+            else if (currentClick == scanEnd) currentClick = i;
+        }
+        progress.start(total, existing);
+    }
+
+    void prepareVerifiedTrials() {
+        // During the canonical replay, sample the active form exactly
+        // before each input. Never infer wave from a later portal or pose.
+        for (std::size_t i = 0; i < clicks.size(); ++i) {
+            auto const& c = clicks[i];
+            if (!c.lift || c.press >= waveEdges.size()) continue;
+            if (!waveEdges[c.press] && !results[i]) {
+                fw::Window ignored;
+                ignored.disposition = fw::Disposition::NonWave;
+                results[i] = ignored;
+                ++dirtyResults;
+            }
+        }
+        prepareProgress();
+        search = {};
+        beginTrial();
+    }
+
+    void observeRelease(std::size_t index, fw::Input const& input) {
+        if (input.button != 1 || input.down || index >= waveEdges.size()) return;
+        auto* player = primary(input.playerOne) ? owner->m_player1 : owner->m_player2;
+        bool shared = owner->m_gameState.m_isDualMode && primary(false);
+        waveEdges[index] = (player && player->m_isDart) ||
+            (shared && owner->m_player2 && owner->m_player2->m_isDart);
     }
 
     void beginImport() {
@@ -979,7 +1042,7 @@ struct Session {
 
     void beginTrial() {
         while (currentClick < scanEnd) {
-            if (!results[currentClick]) {
+            if (!results[currentClick] && fw::inRange(clicks[currentClick], options.first, options.last)) {
                 auto const& click = clicks[currentClick];
                 if (auto next = search.next(click, options.radius, options.quick)) {
                     trialOffset = *next;
@@ -1006,12 +1069,14 @@ struct Session {
                 retryFromStart = false;
                 singleStepTrials = false;
                 ++dirtyResults;
-                if (dirtyResults >= (clicks.size() >= 400 ? 16 : 4) || Clock::now() - progressSavedAt >= std::chrono::seconds(1)) {
+                if (dirtyResults >= 32 || Clock::now() - progressSavedAt >= std::chrono::seconds(1)) {
                     flushResults();
                 }
             }
             ++currentClick;
             failedCaptureTick = -1;
+            rescueUsed = false;
+            rescueTick = 0;
             search = {};
         }
         conclude("Medicion lista. Elige Showcase.", true);
@@ -1041,9 +1106,7 @@ struct Session {
                 } else if (referenceImport) {
                     conclude("Macro importada. Elige Medir.", true);
                 } else if (load(true)) {
-                    prepareProgress();
-                    search = {};
-                    beginTrial();
+                    prepareVerifiedTrials();
                 } else {
                     conclude(message, true);
                 }
@@ -1062,8 +1125,7 @@ struct Session {
             return;
         }
         if (tick < replay.endTick) return;
-        search = {};
-        beginTrial();
+        prepareVerifiedTrials();
     }
 
     bool primary(bool rawP1) const {
@@ -1089,14 +1151,14 @@ struct Session {
     }
 
     void reveal(std::optional<fw::Cue> const& cue) {
-        if (!cue) return;
-        markers.push_back({tick, {cue->start.x, cue->start.y}, cue->window});
+        if (!cue || !cue->window.visible()) return;
+        markers.push_back({tick, {cue->start.x, cue->start.y}, cue->window, cue->lift});
     }
 
     void playCue(fw::Window const& window) {
+        if (!window.visible()) return;
         ++totals[fw::bucket(window.width())];
-        // A capped width means "at least", not a confirmed 1/2-frame window.
-        auto index = fw::soundIndex(window.capped() ? std::max(3, window.width()) : window.width());
+        auto index = fw::soundIndex(window.width());
         if (sounds[index].empty()) return;
         if (Mod::get()->getSettingValue<int64_t>("cue-volume") <= 0) return;
         if (voices[index].ready()) {
@@ -1111,20 +1173,20 @@ struct Session {
         if (!hasMeasurements || input.button != 1) return;
         bool p1 = primary(input.playerOne);
         auto& lane = cues[p1 ? 0 : 1];
-        if (!input.down) {
-            lane.released = true;
-            return;
-        }
-        reveal(lane.finish());
+        if (!input.down) lane.released = true;
+        else reveal(lane.finish());
         if (displayClick >= clicks.size() || clicks[displayClick].press != index) return;
         auto const& result = results[displayClick++];
+        if (!result || !result->visible()) return;
         auto* player = p1 ? owner->m_player1 : owner->m_player2;
-        if (!result || !player) return;
-        // Audio and counts belong to the macro input, never the pending
-        // takeoff, release, subsequent input or end-of-level callback.
+        if (!input.down && player && !player->m_isDart && primary(false) &&
+            owner->m_gameState.m_isDualMode && owner->m_player2 && owner->m_player2->m_isDart)
+            player = owner->m_player2;
+        if (!player) return;
         playCue(*result);
         auto at = pose(player);
-        reveal(lane.press({tick, at, *result}, alignJumps && result->width() > 2));
+        if (!input.down) reveal(fw::Cue{tick, at, *result, true});
+        else reveal(lane.press({tick, at, *result}, alignJumps && result->width() > 2));
     }
 
     void finishStepCues(bool end) {
@@ -1141,6 +1203,10 @@ struct Session {
         if (mode != Mode::Trial || owner->m_gameState.m_timeWarp != 1.f) return 1;
         int proof = proofIndex < replay.proof.size() ? replay.proof[proofIndex].tick : 0;
         int input = runInput < trial.events.size() ? trial.events[runInput].tick : 0;
+        if (!warpChanges.empty()) {
+            auto change = std::upper_bound(warpChanges.begin(), warpChanges.end(), tick);
+            if (change != warpChanges.end() && (!input || *change < input)) input = *change;
+        }
         return fw::scanBatch(tick, trialChange, trialStop, replay.endTick,
             proof, nextAnchor, input, turbo, singleStepTrials, prefixBatchCap);
     }
@@ -1239,6 +1305,10 @@ struct Session {
             }
         }
         if (mode == Mode::Baseline) {
+            if (owner->m_gameState.m_timeWarp != lastWarp) {
+                warpChanges.push_back(tick);
+                lastWarp = owner->m_gameState.m_timeWarp;
+            }
             if (useAnchors && !died && tick > 0 && static_cast<std::size_t>(tick) > reference.size()) {
                 if (static_cast<std::size_t>(tick) == reference.size() + 1) {
                     reference.push_back(frame());
@@ -1365,9 +1435,10 @@ struct Session {
         for (std::size_t i = 0; i < counts.size(); ++i) {
             counts[i]->setVisible(visible && showCounts);
             if (visible && showCounts && plottedScale != countScale) {
-                float factor = std::min(countScale * .01f, (size.height - 86.f) / 112.f);
-                counts[i]->setScale(.36f * factor);
-                counts[i]->setPosition({12.f, size.height - 56.f - 14.f * factor * static_cast<float>(7 - i)});
+                auto pos = fw::counterPosition(countSlot, countScale, size.width, size.height, static_cast<int>(i));
+                counts[i]->setAnchorPoint({pos.right ? 1.f : 0.f, .5f});
+                counts[i]->setScale(.36f * pos.factor);
+                counts[i]->setPosition({pos.x, pos.y});
             }
             if (visible && showCounts && renderedTotals[i] != totals[i]) {
                 counts[i]->setString(fmt::format("{}   {}", bands[i], totals[i]).c_str());
@@ -1409,7 +1480,7 @@ struct Session {
             auto* node = markerText[markerIndex++];
             node->setColor(color);
             node->setOpacity(static_cast<GLubyte>(255.f * opacity));
-            auto value = fmt::format("{}{}", it->window.width(), it->window.capped() ? "+" : "");
+            auto value = fmt::format("{}{}", it->lift ? "R" : "", it->window.width());
             if (value != node->getString()) node->setString(value.c_str());
             node->setScale(std::min(0.32f, 14.f / std::max(1.f, node->getContentSize().width)));
             node->setPosition(pt);
@@ -1425,19 +1496,19 @@ std::optional<std::string> makeCsv(PlayLayer* play) {
     auto replay = fw::readReplay(key);
     if (!replay) return std::nullopt;
     auto opts = settings();
-    auto clicks = fw::findClicks(replay->inputs, replay->endTick, opts.moveRelease);
-    auto results = fw::readResults(key, fw::fingerprint(fw::encode(*replay)), opts, clicks.size());
+    auto clicks = fw::findClicks(replay->inputs, replay->endTick, opts.moveRelease, true);
+    auto results = fw::readResults(key, fw::fingerprint(fw::encode(*replay)), opts, clicks);
     if (std::none_of(results.begin(), results.end(), [](auto const& window) { return window.has_value(); })) {
         return std::nullopt;
     }
-    std::string csv = "click,player,tick,seconds,early_ticks,late_ticks,width_ticks,lower_bound,lookahead_ticks\n";
+    std::string csv = "click,player,tick,seconds,early_ticks,late_ticks,width_ticks,lower_bound,lookahead_ticks,event\n";
     for (std::size_t i = 0; i < clicks.size(); ++i) {
-        if (!results[i]) continue;
+        if (!results[i] || !results[i]->visible()) continue;
         auto const& window = *results[i];
         auto const& input = replay->inputs[clicks[i].press];
-        csv += fmt::format("{},{},{},{:.6f},{},{},{},{},{}\n", i + 1,
+        csv += fmt::format("{},{},{},{:.6f},{},{},{},{},{},{}\n", clicks[i].number,
             input.playerOne ? 1 : 2, input.tick, input.tick * stepTime,
-            window.early, window.late, window.width(), window.capped(), opts.lookahead);
+            window.early, window.late, window.width(), window.capped(), opts.lookahead, input.down ? "press" : "wave_release");
     }
     return csv;
 }
@@ -1477,6 +1548,7 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
             return;
         }
         ++s.tick;
+        if (s.mode == Mode::Trial && m_gameState.m_timeWarp != 1.f) s.batchWarp = true;
         if (s.mode == Mode::Record) {
             s.recorder.inCommands = true;
             GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
@@ -1495,6 +1567,7 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
             auto index = s.runInput++;
             auto const& input = inputs[index];
             if (s.mode == Mode::Showcase) s.onShowcaseInput(index, input);
+            else if (s.mode == Mode::Baseline && !s.referenceImport) s.observeRelease(index, input);
             GJBaseGameLayer::handleButton(input.down, input.button, input.playerOne);
         }
         s.forwarding = false;
@@ -1507,6 +1580,7 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
             return;
         }
         if (s.owner->m_isPaused) return;
+        s.restoreDrawing();
         auto startFrame = Clock::now();
         if (s.scanning()) {
             if (s.lastScanFrame != Clock::time_point{}) {
@@ -1585,9 +1659,17 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
             auto previousTick = s.tick;
             int steps = fast ? s.trialBatch() : 1;
             s.batchedThisTrial |= steps > 1;
+            s.batchWarp = false;
             GJBaseGameLayer::update(static_cast<float>(stepTime * steps));
             if (static_cast<GJBaseGameLayer*>(s.owner) != this) return;
             if (fast) s.rate.account(previousTick, s.tick);
+            if (steps > 1 && (s.batchWarp || m_gameState.m_timeWarp != 1.f)) {
+                // A speed trigger inside a batch can change step duration.
+                // Replay this offset at single step before accepting it.
+                s.singleStepTrials = true;
+                s.restartPending = true;
+                break;
+            }
             s.stepsWithoutTick = s.tick == previousTick ? s.stepsWithoutTick + 1 : 0;
             if (s.stepsWithoutTick >= 2 * fw::ticksPerSecond) {
                 if (s.restoredTrial) {
@@ -1612,6 +1694,11 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
             }
         }
         s.render();
+        if (s.turbo && s.scanning() && !s.owner->m_isPaused &&
+            s.owner->m_objectLayer && s.owner->m_objectLayer->isVisible()) {
+            s.coveredObjects = s.owner->m_objectLayer;
+            s.coveredObjects->setVisible(false);
+        }
     }
 };
 
@@ -1639,14 +1726,8 @@ class $modify(ShowcasePlayLayer, PlayLayer) {
         PlayLayer::levelComplete();
     }
 
-    void resumeAndRestart(bool fromStart) {
-        // A deliberate pause-menu restart should discard the failed practice
-        // route. Death respawns go directly to resetLevel and keep checkpoints.
-        auto& s = session;
-        bool recording = s.owner == this && s.mode == Mode::Record && m_isPracticeMode && !s.resetting;
-        PlayLayer::resumeAndRestart(fromStart || recording);
-    }
-
+    // Preserve GD's native practice restart and explicit "from start".
+    // Only replay in normal mode deliberately restarts the full timeline.
     void resetLevel() {
         auto& s = session;
         if (s.owner != this || s.resetting) {
@@ -1686,6 +1767,7 @@ class $modify(ShowcasePlayLayer, PlayLayer) {
     void onExit() {
         // PlayLayer invokes onExit when it opens the pause overlay too.
         if (session.owner == this) {
+            session.restoreDrawing();
             session.restorePitch();
 #ifdef __ANDROID__
             fw::AndroidSound::get().stop();
@@ -1973,7 +2055,7 @@ class CuePopup final : public Popup {
         setTitle("Sonidos de ventana", "goldFont.fnt", .7f);
         for (int i = 0; i < static_cast<int>(soundWidths.size()); ++i) {
             int row = i / 3;
-            float x = (row == 3 ? 120.f : 68.f) + (i % 3) * 104.f;
+            float x = (row == 3 ? 172.f : 68.f) + (i % 3) * 104.f;
             float y = 174.f - row * 39.f;
             auto* sprite = ButtonSprite::create(fmt::format("{} {}", soundWidths[i], i == 0 ? "frame" : "frames").c_str());
             auto* item = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(CuePopup::chooseCue));
@@ -2020,6 +2102,38 @@ private:
     CCLabelBMFont* speedText = nullptr;
     CCLabelBMFont* countText = nullptr;
 
+    CCLabelBMFont* slotText = nullptr;
+    static constexpr std::array<char const*, 6> slotNames{
+        "Arriba izquierda", "Arriba derecha", "Medio izquierda",
+        "Medio derecha", "Abajo izquierda", "Abajo derecha"
+    };
+
+    void displaySlot(int slot) {
+        slotText->setString(fmt::format("Tabla: {}  >", slotNames[slot]).c_str());
+        slotText->setScale(std::min(.4f, 180.f / std::max(1.f, slotText->getContentSize().width)));
+    }
+
+    void cycleSlot(CCObject*) {
+        int slot = (std::clamp(Mod::get()->getSavedValue<int>("count-slot", 0), 0, 5) + 1) % 6;
+        Mod::get()->setSavedValue<int>("count-slot", slot);
+        displaySlot(slot);
+        if (session.owner == m_play) {
+            session.countSlot = slot;
+            session.plottedScale = 0;
+        }
+    }
+
+    void slotButton(float y) {
+        auto* sprite = ButtonSprite::create("Tabla", 210, true, "bigFont.fnt", "GJ_button_04.png", 26.f, .5f);
+        auto* item = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(ShowcasePopup::cycleSlot));
+        sprite->setString("");
+        slotText = CCLabelBMFont::create("", "bigFont.fnt");
+        slotText->setPosition({sprite->getContentSize().width * .5f, sprite->getContentSize().height * .5f});
+        sprite->addChild(slotText, 3);
+        displaySlot(std::clamp(Mod::get()->getSavedValue<int>("count-slot", 0), 0, 5));
+        m_buttonMenu->addChildAtPosition(item, Anchor::BottomLeft, {170.f, y});
+    }
+
     void changeSpeed(CCObject*) {
         auto value = fw::speedPercent(speedBar->getValue());
         speedText->setString(fmt::format("Practica  {:.2f}x", value * .01).c_str());
@@ -2060,19 +2174,22 @@ private:
     }
 
     bool initPanel(PauseLayer* pause, PlayLayer* play) {
-        if (!Popup::init(340.f, 252.f)) return false;
+        if (!Popup::init(340.f, 280.f)) return false;
         setTitle("Frame Window Showcase", "goldFont.fnt", 0.69f);
         m_pause = pause;
         m_play = play;
         bool showResult = session.owner == play && !session.busy() && !session.message.empty();
         auto* help = CCLabelBMFont::create(showResult ? session.message.c_str() :
-            "Velocidad solo al grabar en practica", "bigFont.fnt");
+            "R = soltar wave  |  Toca Tabla para moverla", "bigFont.fnt");
         help->setScale(std::min(0.34f, 304.f / std::max(1.f, help->getContentSize().width)));
-        help->setPosition({170.f, 207.f});
+        help->setPosition({170.f, 237.f});
         m_mainLayer->addChild(help);
         bool busy = session.owner == play && session.busy();
-        if (!busy || session.mode == Mode::Record) sliderRow(true, 173.f);
-        if (!busy || session.mode == Mode::Showcase || session.mode == Mode::Record) sliderRow(false, 138.f);
+        if (!busy || session.mode == Mode::Record) sliderRow(true, 208.f);
+        if (!busy || session.mode == Mode::Showcase || session.mode == Mode::Record) {
+            sliderRow(false, 176.f);
+            slotButton(140.f);
+        }
         if (busy) {
             if (session.mode == Mode::Record) {
                 addButton(Action::Save, "Guardar tramo", {93.f, 93.f}, !session.waitingRetry);

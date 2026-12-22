@@ -134,7 +134,8 @@ inline std::optional<Replay> readGdr(asp::fs::PathView path) {
     return validInputs(replay.inputs, replay.endTick) ? std::optional(std::move(replay)) : std::nullopt;
 }
 
-inline Results readResults(std::uint64_t key, std::uint64_t replayKey, Options const& options, std::size_t count) {
+inline Results readResults(std::uint64_t key, std::uint64_t replayKey, Options const& options, std::vector<Click> const& clicks) {
+    auto count = clicks.size();
     Results results(count);
     auto read = geode::utils::file::readString(pathFor(key, ".windows"));
     if (read.isErr()) return results;
@@ -144,16 +145,32 @@ inline Results readResults(std::uint64_t key, std::uint64_t replayKey, Options c
     int radius = 0, lookahead = 0;
     bool moveRelease = false;
     if (!(in >> version >> storedKey >> radius >> lookahead >> moveRelease)
-        || (version != "FWW1" && version != "FWW2") || storedKey != replayKey || radius != options.radius
+        || (version != "FWW1" && version != "FWW2" && version != "FWW3") || storedKey != replayKey || radius != options.radius
         || lookahead != options.lookahead || moveRelease != options.moveRelease) return results;
     bool quick = false;
-    if (version == "FWW2" && (!(in >> quick) || (quick && !options.quick))) return results;
-
+    if (version != "FWW1" && !(in >> quick)) return results;
+    // Old rows refer to press ordinals only. Interleaving new release
+    // events must never attach a cached press to a different input.
+    std::vector<std::size_t> presses;
+    if (version != "FWW3") {
+        for (std::size_t i = 0; i < count; ++i)
+            if (!clicks[i].lift) presses.push_back(i);
+    }
     std::size_t index;
     Window window;
     while (in >> index >> window.early >> window.late >> window.earlyCapped >> window.lateCapped) {
-        if (index >= results.size() || window.early < 0 || window.early > radius
+        int status = 0;
+        if (version == "FWW3") {
+            if (!(in >> status) || status < 0 || status > 1) return Results(count);
+        } else {
+            if (index >= presses.size()) return Results(count);
+            index = presses[index];
+        }
+        if (index >= count || window.early < 0 || window.early > radius
             || window.late < 0 || window.late > radius) return Results(count);
+        window.disposition = static_cast<Disposition>(status);
+        if (window.disposition == Disposition::NonWave && !clicks[index].lift) continue;
+        if (quick && !options.quick && window.capped()) continue;
         results[index] = window;
     }
     return results;
@@ -161,13 +178,13 @@ inline Results readResults(std::uint64_t key, std::uint64_t replayKey, Options c
 
 inline bool saveResults(std::uint64_t key, std::uint64_t replayKey, Options const& options, Results const& results) {
     std::ostringstream out;
-    out << "FWW2 " << replayKey << ' ' << options.radius << ' ' << options.lookahead << ' '
+    out << "FWW3 " << replayKey << ' ' << options.radius << ' ' << options.lookahead << ' '
         << options.moveRelease << ' ' << options.quick << '\n';
     for (std::size_t i = 0; i < results.size(); ++i) {
         if (!results[i]) continue;
         auto const& window = *results[i];
         out << i << ' ' << window.early << ' ' << window.late << ' '
-            << window.earlyCapped << ' ' << window.lateCapped << '\n';
+            << window.earlyCapped << ' ' << window.lateCapped << ' ' << static_cast<int>(window.disposition) << '\n';
     }
     return geode::utils::file::writeStringSafe(pathFor(key, ".windows"), std::move(out).str()).isOk();
 }

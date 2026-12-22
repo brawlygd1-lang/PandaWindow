@@ -20,7 +20,24 @@ struct Cue {
     int tick;
     Pose start;
     Window window;
+    bool lift = false;
 };
+
+struct CounterPosition {
+    float x, y, factor;
+    bool right;
+};
+
+inline CounterPosition counterPosition(int slot, int percent, float width, float height, int row) {
+    bool right = slot % 2 != 0;
+    float factor = std::min(percent * .01f, (height - 88.f) / 98.f);
+    float halfSpan = 42.f * factor;
+    float top = height - 48.f - 7.f * factor;
+    float bottom = 20.f + 7.f * factor;
+    float center = slot < 2 ? top - halfSpan : slot < 4 ?
+        std::clamp(height * .5f, bottom + halfSpan, top - halfSpan) : bottom + halfSpan;
+    return {right ? width - 12.f : 12.f, center + (row-3) * 14.f * factor, factor, right};
+}
 
 // A buffered press stays paired with its own measured window. Resolve once,
 // at takeoff. A tap with no resulting jump stays at the actual press point.

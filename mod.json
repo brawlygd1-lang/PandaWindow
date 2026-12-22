@@ -6,7 +6,7 @@
   },
   "id": "lukas.frame-window-showcase",
   "name": "Frame Window Showcase",
-  "version": "v1.6.0",
+  "version": "v1.7.0",
   "developer": "Lukas",
   "description": "Record a classic level in Practice, then measure and show click windows in one continuous replay.",
   "resources": {
@@ -41,7 +41,7 @@
     "move-release": {
       "type": "bool",
       "name": "Mantener duracion de la pulsacion",
-      "description": "Mueve la pulsacion y su soltada juntas. Desactivado, la soltada queda fija.",
+      "description": "Al medir una pulsacion, mueve tambien su soltada. Las soltadas de wave se miden aparte con la pulsacion fija.",
       "default": false
     },
     "first-click": {
@@ -61,7 +61,7 @@
     "quick-measure": {
       "type": "bool",
       "name": "Medicion rapida",
-      "description": "Termina cada prueba cuando confirma 11 ticks validos. Desactiva para medir todo el radio.",
+      "description": "Prueba todos los ticks consecutivos. Al confirmar mas de 10, descarta la ventana. Desactiva para seguir hasta el limite del radio.",
       "default": true
     },
     "turbo": {
@@ -81,7 +81,7 @@
     "window-sound": {
       "type": "bool",
       "name": "Sonido de frame window",
-      "description": "Ocho tonos por dificultad. Los clicks faciles suenan agudos y los mas ajustados, graves.",
+      "description": "Siete tonos por dificultad. Los clicks faciles suenan agudos y los mas ajustados, graves.",
       "default": true
     },
     "cue-volume": {

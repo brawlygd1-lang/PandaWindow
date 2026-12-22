@@ -24,6 +24,15 @@ inline int workBudget(int base, bool turbo) {
 // Six distributed snapshots, plus the rolling point and its fallback.
 constexpr std::size_t scanBankLimit = 6;
 constexpr int turboPrefixBatch = 24;
+constexpr int turboTrialBatch = 16;
+
+// A failed local checkpoint used to send every remaining offset of that
+// click through the whole level. While retracing the first offset, keep
+// one older point for the following variants, bounded to one rescue attempt.
+inline int rescuePoint(int failed, int fallback) {
+    int point = failed - ticksPerSecond;
+    return point > fallback + ticksPerSecond / 2 ? point : 0;
+}
 inline int bankInterval(int end) {
     return std::max(ticksPerSecond, (end + static_cast<int>(scanBankLimit)) /
         (static_cast<int>(scanBankLimit) + 1));
@@ -75,7 +84,7 @@ inline int scanBatch(int tick, int change, int stop, int end, int proof, int anc
     if (!turbo || tick <= change + 2 || tick >= end - 8 || tick >= stop - 4) return 1;
     int boundary = std::min(stop - 4, end - 8);
     if (nextInput > tick) boundary = std::min(boundary, nextInput - 1);
-    return batchUntil(tick, boundary, 4);
+    return batchUntil(tick, boundary, std::min(turboTrialBatch, prefixCap));
 }
 
 struct ScanProgress {

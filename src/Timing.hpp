@@ -24,13 +24,22 @@ struct Click {
     std::optional<std::size_t> release;
     int earliest;
     int latest;
+    std::size_t number = 0; // 1-based press number, shared with its own release
+    bool lift = false;
 };
+
+enum class Disposition { Measured, NonWave };
 
 struct Window {
     int early = 0;
     int late = 0;
     bool earlyCapped = false;
     bool lateCapped = false;
+    Disposition disposition = Disposition::Measured;
+
+    bool visible() const {
+        return disposition == Disposition::Measured && !capped() && width() >= 1 && width() <= 10;
+    }
 
     int width() const { return early + late + 1; }
     bool capped() const { return earlyCapped || lateCapped; }
@@ -76,12 +85,13 @@ inline bool validInputs(std::vector<Input> const& inputs, int endTick) {
     return true;
 }
 
-inline std::vector<Click> findClicks(std::vector<Input> const& inputs, int endTick, bool moveRelease) {
+inline std::vector<Click> findClicks(std::vector<Input> const& inputs, int endTick, bool moveRelease, bool lifts = false) {
     // Neighbouring events on the same button bound how far the press can move.
     // Events from the other player keep their original order and timing.
     std::optional<std::size_t> next[6]{};
     std::optional<std::size_t> following[6]{};
     int previous[6]{};
+    std::size_t held[6]{}, number = 0;
     std::vector<Click> clicks;
     std::vector<std::optional<std::size_t>> nextEvent(inputs.size());
     std::vector<std::optional<std::size_t>> eventAfterNext(inputs.size());
@@ -103,7 +113,15 @@ inline std::vector<Click> findClicks(std::vector<Input> const& inputs, int endTi
             int lastMovingTick = paired ? inputs[*paired].tick : input.tick;
             int lower = std::max(1, previous[key] + 1) - input.tick;
             int upper = (barrier ? inputs[*barrier].tick - 1 : endTick) - lastMovingTick;
-            clicks.push_back({i, paired, std::min(0, lower), std::max(0, upper)});
+            held[key] = ++number;
+            clicks.push_back({i, paired, std::min(0, lower), std::max(0, upper), number, false});
+        } else if (lifts && input.button == 1 && !input.down && held[key]) {
+            // Shift the up edge independently. Do not cross the originating
+            // press or the next event on this lane, even with dual controls.
+            int lower = previous[key] + 1 - input.tick;
+            int upper = (nextEvent[i] ? inputs[*nextEvent[i]].tick - 1 : endTick) - input.tick;
+            clicks.push_back({i, {}, std::min(0, lower), std::max(0, upper), held[key], true});
+            held[key] = 0;
         }
         previous[key] = input.tick;
     }
@@ -168,6 +186,11 @@ inline int trialEnd(std::vector<Input> const& original, Click const& click,
     }
     int tick = original[click.release.value_or(click.press)].tick;
     return std::min(endTick, tick + std::max(0, offset) + lookahead);
+}
+
+inline bool inRange(Click const& c, int first, int last) {
+    return c.number >= static_cast<std::size_t>(first) &&
+        (!last || c.number <= static_cast<std::size_t>(last));
 }
 
 inline int soundIndex(int width) { return std::clamp(width, 1, 11) - 1; }
