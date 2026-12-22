@@ -170,6 +170,8 @@ inline int trialEnd(std::vector<Input> const& original, Click const& click,
     return std::min(endTick, tick + std::max(0, offset) + lookahead);
 }
 
+inline int soundIndex(int width) { return std::clamp(width, 1, 11) - 1; }
+
 inline int bucket(int width) {
     if (width <= 4) return width - 1;
     if (width <= 6) return 4;

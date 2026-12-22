@@ -312,6 +312,11 @@ int main() {
     log.observe(longRun, 0, 1, true, true);
     assert(longRun.size() == 1 && longRun[0].tick == 1);
 
+    for (int i = 1; i <= 121; ++i) {
+        assert(soundIndex(i) == std::min(i, 11) - 1);
+        assert(bucket(soundIndex(i) + 1) == bucket(i));
+    }
+
     Selection clip;
     clip.open(240000);
     assert(clip.length == 1000 && clip.start == 0);

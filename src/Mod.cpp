@@ -130,6 +130,9 @@ unsigned playerState(PlayerObject* p) {
         | (unsigned(p->m_isSwing) << 10) | (unsigned(p->m_jumpBuffered) << 11);
 }
 
+// A quick scan can prove widths 1..10 and the open-ended 11+ group.
+// Counter colors stay grouped even when the adjacent clicks sound different.
+constexpr std::array<char const*, 11> soundWidths{"1","2","3","4","5","6","7","8","9","10","11+"};
 std::string customKey(int band) {
     return fmt::format("custom-window-{}", band);
 }
@@ -150,7 +153,7 @@ std::string soundPath(int band) {
     auto* mod = Mod::get();
     auto name = customName(band);
     if (!name.empty()) return (mod->getSaveDir() / name).string();
-    return (mod->getResourcesDir() / fmt::format("window-{}.wav", band)).string();
+    return (mod->getResourcesDir() / fmt::format("window-{}.wav", fw::bucket(band + 1))).string();
 }
 
 void setCustomSound(int band, std::string const& name) {
@@ -274,7 +277,7 @@ struct Session {
     bool batchedThisTrial = false;
     bool hasMeasurements = false;
     bool alignJumps = true;
-    std::array<std::string, 8> sounds{};
+    std::array<std::string, soundWidths.size()> sounds{};
     std::array<fw::JumpCue, 2> cues{};
 
     CCNode* hud = nullptr;
@@ -911,7 +914,8 @@ struct Session {
         auto band = fw::bucket(cue->window.width());
         markers.push_back({tick, {cue->start.x, cue->start.y}, cue->window});
         ++totals[band];
-        if (!sounds[band].empty()) FMODAudioEngine::sharedEngine()->playEffect(sounds[band]);
+        auto const& sound = sounds[fw::soundIndex(cue->window.width())];
+        if (!sound.empty()) FMODAudioEngine::sharedEngine()->playEffect(sound);
     }
 
     void onShowcaseInput(std::size_t index, fw::Input const& input) {
@@ -1634,7 +1638,7 @@ class CutPopup final : public Popup {
     bool setupPanel(int i) {
         if (!Popup::init(344.f, 258.f)) return false;
         band = i;
-        setTitle(fmt::format("Sonido  |  {} {}", bands[i], i == 0 ? "frame" : "frames").c_str(), "goldFont.fnt", .67f);
+        setTitle(fmt::format("Sonido  |  {} {}", soundWidths[i], i == 0 ? "frame" : "frames").c_str(), "goldFont.fnt", .67f);
         status = label(215.f);
         message(customName(band).empty() ? "Original  |  Escuchar o elegir archivo" : "Personalizado  |  Escuchar o cambiar");
         button("Elegir archivo", 100, 187, 131, 1);
@@ -1670,22 +1674,22 @@ class CuePopup final : public Popup {
         if (auto* dialog = CutPopup::create(sender->getTag())) dialog->show();
     }
     bool setupPanel() {
-        if (!Popup::init(310.f, 224.f)) return false;
+        if (!Popup::init(344.f, 228.f)) return false;
         setTitle("Sonidos de ventana", "goldFont.fnt", .7f);
-        for (int i = 0; i < 8; ++i) {
-            int row = i % 4;
-            float x = i < 4 ? 80.f : 230.f;
-            float y = 169.f - row * 39.f;
-            auto* sprite = ButtonSprite::create(fmt::format("{} {}", bands[i], i == 0 ? "frame" : "frames").c_str());
+        for (int i = 0; i < static_cast<int>(soundWidths.size()); ++i) {
+            int row = i / 3;
+            float x = (row == 3 ? 120.f : 68.f) + (i % 3) * 104.f;
+            float y = 174.f - row * 39.f;
+            auto* sprite = ButtonSprite::create(fmt::format("{} {}", soundWidths[i], i == 0 ? "frame" : "frames").c_str());
             auto* item = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(CuePopup::chooseCue));
-            item->m_baseScale = std::min(.68f, 117.f / std::max(1.f, sprite->getContentSize().width));
+            item->m_baseScale = std::min(.64f, 94.f / std::max(1.f, sprite->getContentSize().width));
             item->setScale(item->m_baseScale);
             item->setTag(i);
             m_buttonMenu->addChildAtPosition(item, Anchor::BottomLeft, {x, y});
         }
         auto* hint = CCLabelBMFont::create("Elige un rango para cambiar o recortar su sonido", "bigFont.fnt");
         hint->setScale(std::min(.31f, 276.f / std::max(1.f, hint->getContentSize().width)));
-        hint->setPosition({155.f, 21.f});
+        hint->setPosition({172.f, 21.f});
         m_mainLayer->addChild(hint);
         return true;
     }
