@@ -2,12 +2,20 @@
 
 Mod de **Geode 6.1.0** para **Geometry Dash 2.2091**. Graba niveles clásicos en práctica, prueba los márgenes de sus pulsaciones y reproduce la ruta en modo normal con círculos numerados, estela y un contador por rangos.
 
-## Medición acelerada en la versión 1.4.1
+## Controles de la versión 1.5.0
+
+- En **Pausa → Frame Windows**, la barra **Práctica** ajusta la velocidad de grabación del 10 al 100 % en pasos de 5 %. Empieza al 100 %. También puedes cambiarla mientras grabas. La canción de práctica baja de tono al ralentizarse. La macro conserva los tiempos del juego y el Showcase se reproduce a velocidad normal. Evita combinarlo con otro control de velocidad.
+- **Reiniciar** desde la pausa durante el Showcase vuelve al 0 % con la misma macro y limpia círculos y contadores. Durante **Grabar práctica**, ese botón descarta la ruta en curso y vuelve a grabar desde cero. Una muerte normal sigue usando el checkpoint de práctica. Usa **Detener** para salir.
+- La barra **Contadores** permite elegir entre 70 y 200 %. La separación de las filas se adapta al tamaño. Si los ocultaste en los ajustes, activa **Mostrar contadores en Showcase**.
+- **Sonidos** permite elegir y escuchar un clip distinto para 1 y 2 frames y restaurar los predeterminados. Usa un efecto breve en WAV, MP3 u OGG de hasta 2 MB. Se guarda una copia local y se carga en el siguiente Showcase. El paquete trae seis notas de metalófono y dos impactos originales de reserva.
+- Para niveles largos, **Medir** reutiliza la macro, modifica solo los eventos afectados y conserva como máximo dos checkpoints internos. Si falla el reciente, prueba el anterior antes de volver al inicio. Con 400 clics o más agrupa hasta 16 resultados por escritura y sigue guardando al completar un clic tras un segundo. Turbo conserva los límites de la versión anterior.
+
+## Medición acelerada
 
 - **Turbo al medir** viene activado. Solo durante **Medir**, el mod dedica más tiempo por cuadro a simular el nivel y agrupa pasos de física entre eventos. Conserva la rejilla de 240 ticks por segundo. La práctica y el Showcase mantienen su velocidad habitual.
 - **Turbo 6.0x**, por ejemplo, significa que el juego simuló seis segundos por cada segundo real durante la última muestra. Cada clic requiere varias pruebas. El tiempo total depende del nivel, del celular y de cuánto recorrido se pueda reutilizar.
-- **CP OK** cuenta las pruebas terminadas desde un checkpoint interno. **Inicio** puede aparecer en los primeros clics. Si falla un checkpoint, el panel indica el motivo, se repite la variante pendiente desde el inicio y se prueban otros puntos más adelante. **Acelerar con checkpoints internos** controla esta función.
-- La barra cuenta los clics terminados, incluidos los ya guardados. El tiempo aproximado aparece tras tres clics nuevos y excluye las pausas. El mod guarda el progreso cada cuatro clics o al terminar un clic tras un segundo, y también al pausar, detener o salir. Para continuar, pulsa **Medir** con la misma macro, radio, horizonte y ajustes de soltada y medición rápida. Puedes cambiar Turbo y conservar los resultados anteriores.
+- **CP OK** cuenta las pruebas terminadas desde un checkpoint interno. **Inicio** puede aparecer en los primeros clics. Si falla un checkpoint, el panel indica el motivo, se repite la variante pendiente desde otro punto o desde el inicio y se prueban otros puntos más adelante. **Acelerar con checkpoints internos** controla esta función.
+- La barra cuenta los clics terminados, incluidos los ya guardados. El tiempo aproximado aparece tras tres clics nuevos y excluye las pausas. El mod guarda el progreso cada cuatro clics (16 en macros de 400 clics o más) o al terminar un clic tras un segundo, y también al pausar, detener o salir. Para continuar, pulsa **Medir** con la misma macro, radio, horizonte y ajustes de soltada y medición rápida. Puedes cambiar Turbo y conservar los resultados anteriores.
 - Si el celular se calienta o la pausa tarda en responder, reduce **Tiempo de medicion por cuadro** o desactiva Turbo. Con Turbo el presupuesto base se multiplica por cuatro hasta un máximo de 24 ms, con 20 ms por defecto. El límite se comprueba entre operaciones y un reinicio puede tardar más. Para parar usa **Pausa → Frame Windows → Detener**.
 
 ## Grabación y reproducción
@@ -16,7 +24,7 @@ Mod de **Geode 6.1.0** para **Geometry Dash 2.2091**. Graba niveles clásicos en
 - Durante una grabación puedes abrir **Pausa → Frame Windows → Diagnostico**. Se muestran la muerte, la vuelta al checkpoint, el primer paso de física y el último cuadro de juego. T indica un toque activo, K una tecla de salto, B el botón de P1, S el salto pendiente, M la pulsación registrada y Q el número de órdenes en cola. El panel es local y no guarda coordenadas.
 - En niveles de un jugador, los círculos se anclan al jugador visible aunque el dispositivo haya enviado el clic por el segundo control. La estela y los círculos usan las mismas coordenadas del nivel. En dual con controles separados se distingue a los dos jugadores.
 - **Marcar el despegue del cubo** está activo por defecto. Si mantienes el botón en el aire, espera al salto para mostrar la ventana. Si sueltas sin saltar se usa la posición del clic. Al desactivarlo, la marca aparece al pulsar. El CSV siempre conserva el instante de la pulsación original.
-- Cada ventana medida tiene un tono. De 11+ a 1 tick, los tonos bajan de 1480 a 185 Hz. Los golpes de 2 y 1 tick son los más graves. Puedes silenciarlos en **Sonido de frame window**. Para regenerar los ocho WAV y una muestra ordenada de fácil a difícil, ejecuta `python3 tools/make_cues.py muestra.wav`.
+- Cada ventana medida tiene un tono. Los tonos incluidos bajan desde 1244,51 Hz hasta 130,81 Hz y duran de 0,47 a 1,12 segundos. Los golpes de 2 y 1 tick son los más graves. Puedes silenciarlos en **Sonido de frame window**. Para regenerar los ocho WAV y una muestra ordenada de fácil a difícil, ejecuta `python3 tools/make_cues.py muestra.wav`.
 
 ## Compilar desde GitHub
 
@@ -30,7 +38,7 @@ Los jobs usan el SDK declarado en `mod.json` y una revisión fija de los binding
 ## Grabar y mostrar
 
 1. Juega un nivel clásico oficial, online o local desde el inicio. El botón **Frame Windows** está en la esquina inferior derecha de la pausa.
-2. Elige **Grabar practica**. Esto activa práctica y empieza a registrar desde el 0 %. Al morir o usar **Reiniciar** en pausa, la grabación se ajusta al punto al que vuelva el juego. Se descarta la parte fallida y se registran las órdenes del juego al reaparecer. Llegar al final guarda la macro automáticamente. Para guardar antes, usa **Pausa → Frame Windows → Guardar tramo**.
+2. Elige **Grabar practica**. Esto activa práctica y empieza a registrar desde el 0 %. Al morir se vuelve al checkpoint. **Reiniciar** en pausa vuelve al inicio sin desactivar la grabación. Se descarta la parte fallida y se registran las órdenes del juego al reaparecer. Llegar al final guarda la macro automáticamente. Para guardar antes, usa **Pausa → Frame Windows → Guardar tramo**.
 3. Si ya tienes una macro del mismo nivel, puedes usar **Importar** con un archivo GDR en JSON (`.gdr.json` o `.gdr` con contenido JSON). El mod comprueba que llega al final antes de guardarla. Usa la misma versión del nivel y sus objetos. Los formatos binarios y las correcciones de posición específicas de otros bots quedan fuera de este importador.
 4. Elige **Showcase** para revisar la macro de corrido en modo normal. Las ventanas que ya mediste muestran círculos, contador y un click sonoro que usa el volumen de efectos del juego. El juego marca la reproducción automática como prueba. Puedes capturarla con el grabador de pantalla de tu Samsung.
 5. Abre **Frame Windows → Medir** para calcular ventanas. El mod verifica una vez la ruta en modo normal y luego prueba variantes de los clicks de la macro guardada. Si falla la ruta original, muestra el tick de la muerte. Al terminar la medición se abre la pausa. Vuelve a **Frame Windows** para ver el resultado y elegir **Showcase**. **Detener** conserva las mediciones ya terminadas. Para medir por partes, usa **Medir desde el click** y **Medir hasta el click** con el mismo radio, horizonte y ajuste de soltada.

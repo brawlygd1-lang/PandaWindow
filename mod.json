@@ -6,7 +6,7 @@
   },
   "id": "lukas.frame-window-showcase",
   "name": "Frame Window Showcase",
-  "version": "v1.4.1",
+  "version": "v1.5.0",
   "developer": "Lukas",
   "description": "Record a classic level in Practice, then measure and show click windows in one continuous replay.",
   "resources": {

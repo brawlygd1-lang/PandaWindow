@@ -240,6 +240,8 @@ int main() {
         pattern.push_back({t+2, 1, false, false});
         pattern.push_back({t+8, 1, true, false});
     }
+    TrialBuffer reusable;
+    reusable.reset(pattern);
     std::vector<Input> fast;
     for (bool move : {false, true}) {
         for (auto const& c : findClicks(pattern, 640, move)) {
@@ -250,14 +252,62 @@ int main() {
                 std::stable_sort(expected.begin(), expected.end(),
                     [](auto const& a, auto const& b){ return a.tick < b.tick; });
                 prepareTrial(fast, pattern, c, d);
+                reusable.change(pattern, c, d);
+                assert(reusable.events.size() == expected.size());
                 assert(fast.size() == expected.size());
                 for (std::size_t i=0; i<fast.size(); ++i) {
                     assert(fast[i].tick == expected[i].tick && channel(fast[i]) == channel(expected[i]));
                     assert(fast[i].down == expected[i].down);
+                    auto const& actual = reusable.events[i];
+                    assert(actual.tick == expected[i].tick && channel(actual) == channel(expected[i]));
+                    assert(actual.down == expected[i].down);
                 }
                 int anchor = checkpointFor(pattern[c.press].tick, c, 60, 60);
                 assert(pastTick(fast, anchor) == pastTick(pattern, anchor));
             }
         }
     }
+
+    assert(speedPercent(0.f) == 10 && speedPercent(1.f) == 100);
+    assert(countPercent(0.f) == 70 && countPercent(1.f) == 200);
+    for (int percent = 10; percent <= 100; percent += 5) {
+        assert(speedPercent((percent - 10) / 90.f) == percent);
+        for (int fps : {60, 90, 120, 144}) {
+            PracticeClock clock;
+            double ticks = 0;
+            for (int i = 0; i < 60 * fps; ++i)
+                ticks += clock.advance(1.f / fps, percent) * ticksPerSecond;
+            assert(std::abs(ticks - 14400 * percent / 100.) < 1.01);
+        }
+    }
+    for (int percent = 70; percent <= 200; percent += 5)
+        assert(countPercent((percent - 70) / 130.f) == percent);
+
+    // Four-minute, 1200-click macro. Toggle early/late, then verify the
+    // original event list and that each subsequent trial undoes its predecessor.
+    std::vector<Input> longRun;
+    for (int t = 24; t < 57600; t += 48) {
+        longRun.push_back({t, 1, true, true});
+        longRun.push_back({t+15, 1, true, false});
+    }
+    reusable.reset(longRun);
+    auto longClicks = findClicks(longRun, 57600, false);
+    assert(longClicks.size() == 1200);
+    auto* storage = reusable.events.data();
+    for (auto const& c : longClicks) {
+        for (int offset : {-1,-2,-3,-4,-5,1,2,3,4,5}) {
+            reusable.change(longRun, c, offset);
+            assert(reusable.events.data() == storage);
+            assert(reusable.events[c.press].tick == longRun[c.press].tick + offset);
+            if (c.press) assert(reusable.events[c.press-2].tick == longRun[c.press-2].tick);
+            assert(reusable.last - reusable.first == 1);
+        }
+    }
+    reusable.reset(longRun);
+    assert(reusable.events.back().tick == longRun.back().tick);
+    PracticeRecorder log;
+    log.restore(longRun, 0);
+    assert(longRun.empty());
+    log.observe(longRun, 0, 1, true, true);
+    assert(longRun.size() == 1 && longRun[0].tick == 1);
 }

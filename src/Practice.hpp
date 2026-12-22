@@ -2,6 +2,27 @@
 #include "Timing.hpp"
 
 namespace fw {
+// Only practice recording consumes scaled time. Accumulate fractions instead
+// of rounding every display frame up to a physics tick at low speeds.
+struct PracticeClock {
+    double remainder = 0;
+    float advance(float dt, int percent) {
+        if (percent >= 100) { remainder = 0; return dt; }
+        if (dt <= 0) return 0;
+        remainder += std::min(dt, .1f) * (std::clamp(percent, 10, 100) / 100.) * ticksPerSecond;
+        int whole = static_cast<int>(remainder);
+        remainder -= whole;
+        return static_cast<float>(whole) / ticksPerSecond;
+    }
+};
+
+inline int speedPercent(float value) {
+    return 10 + 5 * static_cast<int>(std::clamp(value, 0.f, 1.f) * 18.f + .5f);
+}
+inline int countPercent(float value) {
+    return 70 + 5 * static_cast<int>(std::clamp(value, 0.f, 1.f) * 26.f + .5f);
+}
+
 // This journal has no reference to a game layer, a player, or the input queue.
 // Its methods return no routing decision. Only the macro is edited.
 struct PracticeRecorder {

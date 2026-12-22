@@ -3,6 +3,8 @@
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/ui/Popup.hpp>
+#include <Geode/fmod/fmod.hpp>
+#include <fstream>
 
 #include "Replay.hpp"
 #include "Practice.hpp"
@@ -21,7 +23,7 @@ constexpr double stepTime = 1.0 / fw::ticksPerSecond;
 constexpr int sampleEvery = 60;
 
 enum class Mode { Idle, Record, Baseline, Trial, Showcase };
-enum class Action { Record, Save, Analyze, Showcase, Import, Export, Stop, Report };
+enum class Action { Record, Save, Analyze, Showcase, Import, Export, Stop, Report, Audio };
 
 const std::array<ccColor3B, 8> colors{{
     {255, 106, 101}, {255, 170, 90}, {255, 226, 109}, {241, 241, 251},
@@ -102,7 +104,14 @@ struct InputSnapshot {
     }
 };
 
-// Keep only one native snapshot. The small reference frames live for this scan only.
+// A rolling point and one earlier fallback. Never keep a snapshot per click.
+struct Backup {
+    Ref<CheckpointObject> point = nullptr;
+    int tick = 0;
+    uint64_t seed = 0;
+    unsigned command = 0;
+    double delta = 0;
+};
 struct ScanFrame {
     fw::Sample position;
     double velocity, velocity2;
@@ -118,6 +127,54 @@ unsigned playerState(PlayerObject* p) {
         | (unsigned(p->m_isSwing) << 10) | (unsigned(p->m_jumpBuffered) << 11);
 }
 
+std::string customKey(int band) {
+    return fmt::format("custom-window-{}", band);
+}
+
+std::filesystem::path soundPath(int band) {
+    auto* mod = Mod::get();
+    if (band < 2) {
+        auto name = mod->getSavedValue<std::string>(customKey(band), std::string{});
+        if (name.starts_with(fmt::format("cue-{}-", band)) &&
+            name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-.") == std::string::npos) {
+            auto file = mod->getSaveDir() / name;
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(file, ec)) return file;
+        }
+    }
+    return mod->getResourcesDir() / fmt::format("window-{}.wav", band);
+}
+
+void setCustomSound(int band, std::string const& name) {
+    auto old = soundPath(band);
+    auto* mod = Mod::get();
+    mod->setSavedValue<std::string>(customKey(band), name);
+    if (old.parent_path() == mod->getSaveDir() && old.filename() != name) {
+        std::error_code ec;
+        std::filesystem::remove(old, ec);
+    }
+}
+
+bool importSound(int band, std::filesystem::path const& path) {
+    std::error_code ec;
+    auto n = std::filesystem::file_size(path, ec);
+    if (ec || n < 44 || n > 2u * 1024 * 1024) return false;
+    std::ifstream input(path, std::ios::binary);
+    std::string bytes(n, char{});
+    if (!input.read(bytes.data(), static_cast<std::streamsize>(n))) return false;
+    std::string ext;
+    if (bytes.starts_with("RIFF") && bytes.substr(8,4) == "WAVE") ext = "wav";
+    else if (bytes.starts_with("OggS")) ext = "ogg";
+    else if (bytes.starts_with("ID3") || (static_cast<unsigned char>(bytes[0]) == 255 &&
+        (static_cast<unsigned char>(bytes[1]) & 224) == 224)) ext = "mp3";
+    else return false;
+    auto name = fmt::format("cue-{}-{:016x}.{}", band, fw::fingerprint(bytes), ext);
+    auto dest = Mod::get()->getSaveDir() / name;
+    if (file::writeStringSafe(dest, bytes).isErr()) return false;
+    setCustomSound(band, name);
+    return true;
+}
+
 struct Session {
     PlayLayer* owner = nullptr;
     Mode mode = Mode::Idle;
@@ -127,7 +184,31 @@ struct Session {
     fw::Options options{};
     fw::Results results;
     std::vector<fw::Click> clicks;
-    std::vector<fw::Input> trial;
+    fw::TrialBuffer trial;
+    fw::PracticeClock practiceClock;
+    int speed = 100, countScale = 100;
+    FMOD::ChannelGroup* scaledGroup = nullptr;
+    float normalPitch = 1.f, appliedPitch = 1.f;
+
+    void restorePitch() {
+        if (!scaledGroup) return;
+        auto* group = FMODAudioEngine::sharedEngine()->m_backgroundMusicChannel;
+        float pitch = 0;
+        if (group == scaledGroup && group->getPitch(&pitch) == FMOD_OK &&
+            std::abs(pitch - appliedPitch) < .001f) group->setPitch(normalPitch);
+        scaledGroup = nullptr;
+    }
+
+    void syncPracticeMusic() {
+        if (speed == 100) { restorePitch(); return; }
+        auto* group = FMODAudioEngine::sharedEngine()->m_backgroundMusicChannel;
+        if (!group || scaledGroup == group) return;
+        scaledGroup = nullptr;
+        if (group->getPitch(&normalPitch) != FMOD_OK) return;
+        appliedPitch = normalPitch * (speed / 100.f);
+        if (group->setPitch(appliedPitch) == FMOD_OK) scaledGroup = group;
+    }
+
     fw::PracticeRecorder recorder;
     InputSnapshot deathState, restoredState, firstState, liveState;
 
@@ -140,7 +221,7 @@ struct Session {
     }
 
     std::string report() const {
-        return fmt::format("PandaWindow 1.4.1  |  P1\n{}\n{}\n{}\n{}\nT toque / K tecla / B boton\nS salto / M macro / Q cola",
+        return fmt::format("PandaWindow 1.5.0  |  P1\n{}\n{}\n{}\n{}\nT toque / K tecla / B boton\nS salto / M macro / Q cola",
             deathState.line("Muerte"), restoredState.line("Retorno"),
             firstState.line("Paso 1"), liveState.line("Ultimo"));
     }
@@ -172,6 +253,7 @@ struct Session {
     char const* anchorStatus = "Inicio";
     unsigned anchorCommand = 0;
     double anchorDelta = 0;
+    Backup backup;
     bool useAnchors = false, restoredTrial = false, retryFromStart = false;
     CCLayerColor* barTrack = nullptr;
     CCLayerColor* barFill = nullptr;
@@ -196,6 +278,7 @@ struct Session {
     bool showRec = true;
     bool showCounts = true;
     bool graphicsVisible = false;
+    int plottedScale = 0;
     Clock::time_point messageUntil{};
     bool singleStepTrials = false;
     bool batchedThisTrial = false;
@@ -226,6 +309,7 @@ struct Session {
 
     void attach(PlayLayer* play) {
         if (owner == play) return;
+        restorePitch();
         *this = Session{};
         owner = play;
         key = levelKey(play);
@@ -284,6 +368,7 @@ struct Session {
 
     void clearTimeline() {
         accumulator = 0;
+        practiceClock = {};
         tick = 0;
         stepsWithoutTick = 0;
         runInput = 0;
@@ -307,6 +392,7 @@ struct Session {
 
     void clearScan() {
         releaseAnchor();
+        backup = {};
         std::vector<ScanFrame>().swap(reference);
         useAnchors = retryFromStart = false;
         turbo = false;
@@ -336,7 +422,12 @@ struct Session {
 
     void planAnchor() {
         nextAnchor = 0;
-        if (!useAnchors || currentClick >= scanEnd || retryFromStart || !recovery.ready(currentClick)) return;
+        if (!useAnchors || currentClick >= scanEnd) return;
+        if (retryFromStart || !recovery.ready(currentClick)) {
+            // Until the next capture attempt, keep using the older good point.
+            if (anchor) nextAnchor = anchorTick;
+            return;
+        }
         auto const& click = clicks[currentClick];
         nextAnchor = fw::checkpointFor(replay.inputs[click.press].tick, click, options.radius, 12);
         // Prefer a nearby reference frame without a held or buffered jump.
@@ -360,11 +451,15 @@ struct Session {
         if (!checkpoint || !checkpoint->m_player1Checkpoint) { anchorStatus = "CP: captura"; return; }
         // Normal test mode does not have to use practice's 2:1 command clock.
         // Compare the saved native index to the live native index instead.
-        anchorCommand = owner->m_gameState.m_commandIndex;
-        if (static_cast<unsigned>(checkpoint->m_commandIndex) != anchorCommand) {
+        unsigned command = owner->m_gameState.m_commandIndex;
+        if (static_cast<unsigned>(checkpoint->m_commandIndex) != command) {
             anchorStatus = "CP: captura reloj";
             return;
         }
+        if (anchor && restoredTrial && anchorTick < tick) {
+            backup = {anchor, anchorTick, anchorSeed, anchorCommand, anchorDelta};
+        }
+        anchorCommand = command;
         anchorDelta = owner->m_extraDelta;
         anchor = checkpoint;
         anchorStatus = "CP listo";
@@ -414,7 +509,7 @@ struct Session {
         // A few transient ground flags can settle on the first physics step.
         // Check position now and the full state just before the changed input.
         if (!matches(saved.position, sample(owner, tick))) { anchorStatus = "CP: posicion"; return false; }
-        runInput = fw::pastTick(trial, tick);
+        runInput = fw::pastTick(trial.events, tick);
         proofIndex = fw::pastTick(replay.proof, tick);
         restoredTrial = true;
         return true;
@@ -422,6 +517,15 @@ struct Session {
 
     void rejectAnchor() {
         releaseAnchor();
+        if (backup.point && backup.tick < trialChange) {
+            anchor = backup.point;
+            anchorTick = backup.tick;
+            anchorSeed = backup.seed;
+            anchorCommand = backup.command;
+            anchorDelta = backup.delta;
+            anchorStatus = "CP anterior";
+        }
+        backup = {};
         recovery.reject(currentClick);
         retryFromStart = true;
         singleStepTrials = false;
@@ -485,6 +589,7 @@ struct Session {
 
     void conclude(std::string text, bool reset) {
         if (!flushResults()) text = "No se pudieron guardar todas las ventanas medidas.";
+        restorePitch();
         pauseAfterReset = scanning() && reset;
         clearScan();
         mode = Mode::Idle;
@@ -502,6 +607,7 @@ struct Session {
     }
 
     void detach() {
+        restorePitch();
         if (!flushResults()) log::warn("No se pudieron guardar las ventanas medidas.");
         restoreTestFlag();
         *this = Session{};
@@ -528,6 +634,7 @@ struct Session {
         // Use the seed the game picked for this actual practice attempt.
         replay.seed = owner->m_recordSeed;
         showRec = Mod::get()->getSettingValue<bool>("record-indicator");
+        speed = std::clamp(Mod::get()->getSavedValue<int>("practice-percent", 100), 10, 100);
         mode = Mode::Record;
         say("Grabando en practica...");
     }
@@ -646,6 +753,7 @@ struct Session {
             planAnchor();
         }
 
+        countScale = std::clamp(Mod::get()->getSavedValue<int>("count-percent", 100), 70, 200);
         showCounts = Mod::get()->getSettingValue<bool>("show-counts");
         trailEnabled = Mod::get()->getSettingValue<bool>("trail");
         hasMeasurements = std::any_of(results.begin(), results.end(), [](auto const& window) {
@@ -654,9 +762,8 @@ struct Session {
         alignJumps = Mod::get()->getSettingValue<bool>("align-jumps");
         sounds = {};
         if (action == Action::Showcase && hasMeasurements && Mod::get()->getSettingValue<bool>("window-sound")) {
-            auto dir = Mod::get()->getResourcesDir();
             for (std::size_t i = 0; i < sounds.size(); ++i) {
-                sounds[i] = (dir / fmt::format("window-{}.wav", i)).string();
+                sounds[i] = soundPath(static_cast<int>(i)).string();
                 FMODAudioEngine::sharedEngine()->preloadEffect(sounds[i]);
             }
         }
@@ -673,6 +780,7 @@ struct Session {
     }
 
     void prepareProgress() {
+        trial.reset(replay.inputs);
         auto first = currentClick;
         auto existing = std::count_if(results.begin() + first, results.begin() + scanEnd,
             [](auto const& value) { return value.has_value(); });
@@ -710,11 +818,11 @@ struct Session {
                     trialStop = fw::trialEnd(replay.inputs, click, trialOffset, options.lookahead, replay.endTick);
                     finishByCompletion = replay.completed && trialStop == replay.endTick;
                     if (finishByCompletion) trialStop = std::min(fw::maxTicks, trialStop + fw::ticksPerSecond);
-                    fw::prepareTrial(trial, replay.inputs, click, trialOffset);
+                    trial.change(replay.inputs, click, trialOffset);
                     mode = Mode::Trial;
                     planAnchor();
                     restoredTrial = false;
-                    if (anchor && anchorTick <= nextAnchor) {
+                    if (anchor && anchorTick <= nextAnchor && anchorTick < trialChange) {
                         if (restoreAnchor()) return;
                         rejectAnchor();
                         continue;
@@ -727,7 +835,7 @@ struct Session {
                 retryFromStart = false;
                 singleStepTrials = false;
                 ++dirtyResults;
-                if (dirtyResults >= 4 || Clock::now() - progressSavedAt >= std::chrono::seconds(1)) {
+                if (dirtyResults >= (clicks.size() >= 400 ? 16 : 4) || Clock::now() - progressSavedAt >= std::chrono::seconds(1)) {
                     flushResults();
                 }
             }
@@ -846,7 +954,7 @@ struct Session {
     int trialBatch() const {
         if (mode != Mode::Trial || owner->m_gameState.m_timeWarp != 1.f) return 1;
         int proof = proofIndex < replay.proof.size() ? replay.proof[proofIndex].tick : 0;
-        int input = runInput < trial.size() ? trial[runInput].tick : 0;
+        int input = runInput < trial.events.size() ? trial.events[runInput].tick : 0;
         return fw::scanBatch(tick, trialChange, trialStop, replay.endTick,
             proof, nextAnchor, input, turbo, singleStepTrials);
     }
@@ -909,6 +1017,7 @@ struct Session {
                     if (!completed && tick == nextAnchor) captureAnchor();
                 } else {
                     useAnchors = false;
+                    backup = {};
                     anchorStatus = "CP: referencia";
                     releaseAnchor();
                 }
@@ -920,7 +1029,7 @@ struct Session {
                 if (tick == trialChange - 1 && (restoredTrial || batchedThisTrial)) {
                     if (!sameFrame()) {
                         if (restartTrialSingleStep()) return;
-                    } else if (restoredTrial) {
+                    } else if (restoredTrial && !retryFromStart && recovery.ready(currentClick)) {
                         recovery.verified();
                     }
                 }
@@ -970,7 +1079,7 @@ struct Session {
             lastStatusUpdate = now;
             std::string text = (active() || now < messageUntil || cover) ? message : "";
             if (mode == Mode::Record) {
-                text = showRec ? "REC" : "";
+                text = showRec ? (speed == 100 ? "REC" : fmt::format("REC {}%", speed)) : "";
             } else if (mode == Mode::Baseline) {
                 text = fmt::format("Verificando macro  |  {:.1f} s", tick * stepTime);
             } else if (mode == Mode::Trial) {
@@ -1031,11 +1140,17 @@ struct Session {
         draw->clear();
         for (std::size_t i = 0; i < counts.size(); ++i) {
             counts[i]->setVisible(visible && showCounts);
+            if (visible && showCounts && plottedScale != countScale) {
+                float factor = std::min(countScale * .01f, (size.height - 86.f) / 112.f);
+                counts[i]->setScale(.36f * factor);
+                counts[i]->setPosition({12.f, size.height - 56.f - 14.f * factor * static_cast<float>(7 - i)});
+            }
             if (visible && showCounts && renderedTotals[i] != totals[i]) {
                 counts[i]->setString(fmt::format("{}   {}", bands[i], totals[i]).c_str());
                 renderedTotals[i] = totals[i];
             }
         }
+        if (visible && showCounts) plottedScale = countScale;
         for (auto* node : markerText) node->setVisible(false);
         if (!visible || !owner->m_player1) return;
         CCNode* parent = owner->m_objectLayer;
@@ -1151,7 +1266,7 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
         }
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
         s.forwarding = true;
-        auto const& inputs = s.mode == Mode::Trial ? s.trial : s.replay.inputs;
+        auto const& inputs = s.mode == Mode::Trial ? s.trial.events : s.replay.inputs;
         while (s.runInput < inputs.size() && inputs[s.runInput].tick == s.tick) {
             auto index = s.runInput++;
             auto const& input = inputs[index];
@@ -1221,8 +1336,9 @@ class $modify(ShowcaseGameLayer, GJBaseGameLayer) {
         }
 
         if (s.mode == Mode::Record) {
-            // Let the engine handle its usual rendering and physics cadence.
-            GJBaseGameLayer::update(dt);
+            s.syncPracticeMusic();
+            float simulated = s.practiceClock.advance(dt, s.speed);
+            if (simulated > 0.f) GJBaseGameLayer::update(simulated);
             if (static_cast<GJBaseGameLayer*>(s.owner) == this) {
                 if (s.mode == Mode::Record) s.afterStep();
                 s.render();
@@ -1299,10 +1415,27 @@ class $modify(ShowcasePlayLayer, PlayLayer) {
         PlayLayer::levelComplete();
     }
 
+    void resumeAndRestart(bool fromStart) {
+        // A deliberate pause-menu restart should discard the failed practice
+        // route. Death respawns go directly to resetLevel and keep checkpoints.
+        auto& s = session;
+        bool recording = s.owner == this && s.mode == Mode::Record && m_isPracticeMode && !s.resetting;
+        PlayLayer::resumeAndRestart(fromStart || recording);
+    }
+
     void resetLevel() {
         auto& s = session;
         if (s.owner != this || s.resetting) {
             PlayLayer::resetLevel();
+            return;
+        }
+        if (s.mode == Mode::Showcase && !m_isPracticeMode && !m_startPosObject &&
+            !m_playerDied && !s.request && !m_ignoreDamage) {
+            // resetGame guards the nested native reset, reinstalls the seed,
+            // clears markers, held playback inputs, counters and proof cursor.
+            s.restartPending = s.pauseAfterReset = false;
+            s.resetGame();
+            s.lastStatusUpdate = {};
             return;
         }
         if (s.mode == Mode::Record && m_isPracticeMode) {
@@ -1329,6 +1462,7 @@ class $modify(ShowcasePlayLayer, PlayLayer) {
     void onExit() {
         // PlayLayer invokes onExit when it opens the pause overlay too.
         if (session.owner == this) {
+            session.restorePitch();
             if (!m_isPaused) session.detach();
             else if (session.scanning()) {
                 session.lastScanFrame = {};
@@ -1351,6 +1485,83 @@ class $modify(ShowcasePlayLayer, PlayLayer) {
 };
 
 namespace {
+class CuePopup final : public Popup {
+    std::array<CCLabelBMFont*, 2> labels{};
+    void refresh() {
+        for (int i = 0; i < 2; ++i) {
+            bool local = soundPath(i).parent_path() == Mod::get()->getSaveDir();
+            labels[i]->setString(local ? "Personalizado" : "Original");
+        }
+    }
+
+    void chooseCue(CCObject* sender) {
+        int tag = sender->getTag();
+        int band = tag % 2;
+        if (tag >= 4) {
+            setCustomSound(band, "");
+            refresh();
+        } else if (tag >= 2) {
+            FMODAudioEngine::sharedEngine()->playEffect(soundPath(band).string());
+        } else {
+            file::FilePickOptions opts;
+            opts.filters.push_back({"Sonido corto", {"*.wav", "*.ogg", "*.mp3"}});
+            Ref<CuePopup> dialog = this;
+            async::spawn(file::pick(file::PickMode::OpenFile, std::move(opts)),
+                [dialog, band](file::PickResult result) {
+                    if (!dialog->getParent()) return;
+                    if (result.isErr()) { alert("No se pudo abrir el selector."); return; }
+                    auto chosen = result.unwrap();
+                    if (!chosen) return;
+                    if (!importSound(band, *chosen)) {
+                        alert("Usa un WAV, MP3 u OGG de hasta 2 MB.");
+                        return;
+                    }
+                    dialog->refresh();
+                    FMODAudioEngine::sharedEngine()->playEffect(soundPath(band).string());
+                });
+        }
+    }
+
+    bool setupPanel() {
+        if (!Popup::init(308.f, 204.f)) return false;
+        setTitle("Sonidos de ventana", "goldFont.fnt", .7f);
+        for (int i = 0; i < 2; ++i) {
+            float x = 83.f + i * 142.f;
+            auto* title = CCLabelBMFont::create(i ? "2 frames" : "1 frame", "bigFont.fnt");
+            title->setPosition({x, 156.f});
+            title->setScale(.47f);
+            title->setColor(colors[i]);
+            m_mainLayer->addChild(title);
+            labels[i] = CCLabelBMFont::create("", "bigFont.fnt");
+            labels[i]->setScale(.32f);
+            labels[i]->setPosition({x, 138.f});
+            m_mainLayer->addChild(labels[i]);
+            for (int k = 0; k < 3; ++k) {
+                auto* sprite = ButtonSprite::create(k == 0 ? "Elegir audio" : k == 1 ? "Escuchar" : "Restaurar");
+                auto* item = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(CuePopup::chooseCue));
+                item->m_baseScale = std::min(.6f, 108.f / std::max(1.f, sprite->getContentSize().width));
+                item->setScale(item->m_baseScale);
+                item->setTag(i + k * 2);
+                m_buttonMenu->addChildAtPosition(item, Anchor::BottomLeft, {x, 111.f - k * 32.f});
+            }
+        }
+        auto* hint = CCLabelBMFont::create("Usa clips breves  |  WAV, MP3 u OGG  |  2 MB max.", "bigFont.fnt");
+        hint->setScale(std::min(.3f, 270.f / std::max(1.f, hint->getContentSize().width)));
+        hint->setPosition({154.f, 18.f});
+        m_mainLayer->addChild(hint);
+        refresh();
+        return true;
+    }
+
+public:
+    static CuePopup* create() {
+        auto* dialog = new CuePopup;
+        if (dialog->setupPanel()) { dialog->autorelease(); return dialog; }
+        delete dialog;
+        return nullptr;
+    }
+};
+
 class ShowcasePopup final : public Popup {
 public:
     static ShowcasePopup* create(PauseLayer* pause, PlayLayer* play) {
@@ -1367,34 +1578,79 @@ private:
     PauseLayer* m_pause = nullptr;
     PlayLayer* m_play = nullptr;
 
+    Slider* speedBar = nullptr;
+    Slider* countBar = nullptr;
+    CCLabelBMFont* speedText = nullptr;
+    CCLabelBMFont* countText = nullptr;
+
+    void changeSpeed(CCObject*) {
+        auto value = fw::speedPercent(speedBar->getValue());
+        speedText->setString(fmt::format("Practica  {:.2f}x", value * .01).c_str());
+        Mod::get()->setSavedValue<int>("practice-percent", value);
+        if (session.owner == m_play && session.mode == Mode::Record) {
+            session.restorePitch();
+            session.speed = value;
+            session.practiceClock = {};
+            session.lastStatusUpdate = {};
+        }
+    }
+
+    void changeCounts(CCObject*) {
+        auto value = fw::countPercent(countBar->getValue());
+        countText->setString(fmt::format("Contadores  {}%", value).c_str());
+        Mod::get()->setSavedValue<int>("count-percent", value);
+        if (session.owner == m_play) session.countScale = value;
+    }
+
+    void sliderRow(bool practice, float y) {
+        auto*& caption = practice ? speedText : countText;
+        caption = CCLabelBMFont::create("", "bigFont.fnt");
+        caption->setAnchorPoint({0.f, .5f});
+        caption->setPosition({18.f, y});
+        caption->setScale(.34f);
+        m_mainLayer->addChild(caption);
+        auto*& bar = practice ? speedBar : countBar;
+        auto cb = practice ? menu_selector(ShowcasePopup::changeSpeed) : menu_selector(ShowcasePopup::changeCounts);
+        bar = Slider::create(this, cb, .81f);
+        bar->setPosition({235.f, y});
+        m_mainLayer->addChild(bar, 5);
+        int value = Mod::get()->getSavedValue<int>(practice ? "practice-percent" : "count-percent", 100);
+        float fraction = practice ? (value - 10.f) / 90.f : (value - 70.f) / 130.f;
+        bar->setValue(std::clamp(fraction, 0.f, 1.f));
+        bar->updateBar();
+        if (practice) changeSpeed(nullptr);
+        else changeCounts(nullptr);
+    }
+
     bool initPanel(PauseLayer* pause, PlayLayer* play) {
-        if (!Popup::init(300.f, 192.f)) return false;
+        if (!Popup::init(340.f, 252.f)) return false;
         setTitle("Frame Window Showcase", "goldFont.fnt", 0.69f);
         m_pause = pause;
         m_play = play;
         bool showResult = session.owner == play && !session.busy() && !session.message.empty();
         auto* help = CCLabelBMFont::create(showResult ? session.message.c_str() :
-            "Macros locales y ventanas a 240 TPS", "bigFont.fnt");
-        help->setScale(std::min(0.36f, 270.f / std::max(1.f, help->getContentSize().width)));
-        help->setPosition({150.f, 145.f});
+            "Velocidad solo al grabar en practica", "bigFont.fnt");
+        help->setScale(std::min(0.34f, 304.f / std::max(1.f, help->getContentSize().width)));
+        help->setPosition({170.f, 207.f});
         m_mainLayer->addChild(help);
-
         bool busy = session.owner == play && session.busy();
-        bool canSave = busy && session.mode == Mode::Record && !session.waitingRetry;
+        if (!busy || session.mode == Mode::Record) sliderRow(true, 173.f);
+        if (!busy || session.mode == Mode::Showcase || session.mode == Mode::Record) sliderRow(false, 138.f);
         if (busy) {
             if (session.mode == Mode::Record) {
-                addButton(Action::Save, "Guardar tramo", {150.f, 109.f}, canSave);
-                addButton(Action::Report, "Diagnostico", {150.f, 74.f}, true);
-                addButton(Action::Stop, "Detener", {150.f, 39.f}, true);
+                addButton(Action::Save, "Guardar tramo", {93.f, 93.f}, !session.waitingRetry);
+                addButton(Action::Report, "Diagnostico", {247.f, 93.f}, true);
+                addButton(Action::Stop, "Detener", {170.f, 45.f}, true);
             } else {
-                addButton(Action::Stop, "Detener", {150.f, 83.f}, true);
+                addButton(Action::Stop, "Detener", {170.f, 76.f}, true);
             }
         } else {
-            addButton(Action::Record, "Grabar practica", {78.f, 108.f}, true);
-            addButton(Action::Import, "Importar", {222.f, 108.f}, true);
-            addButton(Action::Analyze, "Medir", {78.f, 73.f}, true);
-            addButton(Action::Showcase, "Showcase", {222.f, 73.f}, true);
-            addButton(Action::Export, "Exportar CSV", {150.f, 38.f}, true);
+            addButton(Action::Record, "Grabar practica", {93.f, 99.f}, true);
+            addButton(Action::Import, "Importar", {247.f, 99.f}, true);
+            addButton(Action::Analyze, "Medir", {93.f, 64.f}, true);
+            addButton(Action::Showcase, "Showcase", {247.f, 64.f}, true);
+            addButton(Action::Export, "Exportar CSV", {93.f, 29.f}, true);
+            addButton(Action::Audio, "Sonidos", {247.f, 29.f}, true);
         }
         return true;
     }
@@ -1414,6 +1670,10 @@ private:
     void choose(CCObject* sender) {
         if (PlayLayer::get() != m_play || !allowed(m_play)) return;
         auto action = static_cast<Action>(sender->getTag());
+        if (action == Action::Audio) {
+            if (auto* dialog = CuePopup::create()) dialog->show();
+            return;
+        }
         if (action == Action::Report) {
             alert(session.report());
             return;

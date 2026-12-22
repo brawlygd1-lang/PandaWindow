@@ -110,28 +110,49 @@ inline std::vector<Click> findClicks(std::vector<Input> const& inputs, int endTi
     return clicks;
 }
 
+// Keep a working copy for the scan. Undo only the last reordered interval.
+// reset() also runs when the verified baseline replaces an equal-sized macro.
+struct TrialBuffer {
+    std::vector<Input> events;
+    std::size_t first = 0, last = 0;
+
+    void reset(std::vector<Input> const& original) {
+        events = original;
+        first = last = 0;
+    }
+
+    void change(std::vector<Input> const& original, Click const& click, int offset) {
+        if (offset < click.earliest || offset > click.latest) {
+            events.clear();
+            first = last = 0;
+            return;
+        }
+        if (events.size() != original.size()) reset(original);
+        if (first < last)
+            std::copy(original.begin() + first, original.begin() + last, events.begin() + first);
+        auto release = click.release.value_or(click.press);
+        first = click.press;
+        last = release + 1;
+        events[first].tick += offset;
+        if (click.release) events[release].tick += offset;
+        // Move across adjacent events only. Equal ticks retain their file order.
+        if (offset < 0) {
+            while (first && events[first - 1].tick > events[click.press].tick) --first;
+        } else {
+            while (last < events.size() && events[last].tick < events[release].tick) ++last;
+        }
+        if (last - first > 1) {
+            std::stable_sort(events.begin() + first, events.begin() + last,
+                [](auto const& a, auto const& b) { return a.tick < b.tick; });
+        }
+    }
+};
+
 inline void prepareTrial(std::vector<Input>& changed, std::vector<Input> const& original,
     Click const& click, int offset) {
-    if (offset < click.earliest || offset > click.latest) {
-        changed.clear();
-        return;
-    }
-    changed.assign(original.begin(), original.end());
-    changed[click.press].tick += offset;
-    if (click.release) {
-        changed[*click.release].tick += offset;
-    }
-    // Only events between the original and moved ticks can change order.
-    int low = original[click.press].tick + std::min(0, offset);
-    int high = original[click.release.value_or(click.press)].tick + std::max(0, offset);
-    auto begin = std::lower_bound(original.begin(), original.end(), low,
-        [](Input const& event, int t) { return event.tick < t; });
-    auto end = std::upper_bound(begin, original.end(), high,
-        [](int t, Input const& event) { return t < event.tick; });
-    std::stable_sort(changed.begin() + (begin - original.begin()),
-        changed.begin() + (end - original.begin()), [](auto const& a, auto const& b) {
-        return a.tick < b.tick;
-    });
+    TrialBuffer trial;
+    trial.change(original, click, offset);
+    changed.swap(trial.events);
 }
 
 inline std::vector<Input> trialInputs(std::vector<Input> const& original, Click const& click, int offset) {

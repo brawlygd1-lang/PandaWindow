@@ -9,8 +9,8 @@ import wave
 RATE = 48000
 ROOT = Path(__file__).resolve().parents[1] / 'resources'
 # Index 0 is one tick. Keep a presence band for small phone speakers.
-PITCH = (185, 247, 370, 494, 659, 880, 1175, 1480)
-DURATION = (.355, .30, .235, .207, .186, .165, .15, .14)
+PITCH = (130.81, 196, 293.66, 392, 523.25, 698.46, 932.33, 1244.51)
+DURATION = (1.12, .94, .82, .73, .66, .59, .53, .47)
 TAU = math.tau
 
 
@@ -18,23 +18,26 @@ def render(i):
     random_source = random.Random(143 + i)
     f, duration = PITCH[i], DURATION[i]
     tension = (7-i) / 7
-    impact = (1., .68, .18, .08, 0., 0., 0., 0.)[i]
+    impact = (1., .69, 0., 0., 0., 0., 0., 0.)[i]
     n = round(duration * RATE)
     audio = []
     noise = 0.
-    # A tuned bell, two struck-metal overtones and a progressively darker body.
+    # Inharmonic bar modes, a hard mallet and a slower resonator. The low
+    # bars have more beating and a dissonant undertone. The two lowest cues
+    # are original fallback impacts and can be replaced from the audio panel.
     for j in range(n):
         t = j / RATE
         decay = t / duration
         phase = TAU * f * t
-        strike = math.exp(-t * 370)
         noise = .4 * noise + .6 * random_source.uniform(-1, 1)
-        bell = math.sin(phase) * math.exp(-4.6 * decay)
-        bell += .38 * math.sin(phase * (2.004 + .18 * tension)) * math.exp(-7.1 * decay)
-        bell += .20 * math.sin(phase * (3.01 + .53 * tension)) * math.exp(-10.8 * decay)
-        bell += .12 * math.sin(phase * 4.86) * math.exp(-16 * decay)
-        bell += .24 * tension * math.sin(phase * 1.508) * math.exp(-6 * decay)
-        bell += (.16 + .22*tension) * noise * strike
+        bell = math.sin(phase) * math.exp(-3.35 * decay)
+        bell += .37 * math.sin(phase * 2.756) * math.exp(-7.4 * decay)
+        bell += .21 * math.sin(phase * 5.404) * math.exp(-11.2 * decay)
+        bell += .14 * math.sin(phase * 8.932) * math.exp(-17 * decay)
+        bell += .32 * tension * math.sin(phase + TAU * 3.7*t) * math.exp(-4 * decay)
+        bell += .41 * tension**2 * math.sin(phase * 1.4142) * math.exp(-4.8 * decay)
+        bell += .36 * tension**2 * math.sin(phase * .5) * math.exp(-3.9 * decay)
+        bell += (.23 + .18*tension) * noise * math.exp(-t*440)
         if impact:
             # Descending impact and beating tritone, with harmonics above the bass.
             sweep = TAU * (f*.535*t + 3.2*(1-math.exp(-60*t)))
@@ -54,7 +57,7 @@ def render(i):
         for j in range(n-1, d-1, -1):
             audio[j] += gain * audio[j-d] * min(1, (n-j-1)/480)
     peak = max(map(abs, audio))
-    scale = (.49 + .07*tension + .08 * impact) * 32767 / peak
+    scale = (.42 + .06*tension + .07 * impact) * 32767 / peak
     return [round(x*scale) for x in audio]
 
 
@@ -70,6 +73,6 @@ if __name__ == '__main__':
         cue = render(i)
         assert cue[0] == cue[-1] == 0 and max(map(abs, cue)) < 22000
         write(ROOT / f'window-{i}.wav', cue)
-        preview += cue + [0] * (int(.55 * RATE)-len(cue))
+        preview += cue + [0] * (int(.18 * RATE))
     if len(sys.argv) == 2:
         write(sys.argv[1], preview)
