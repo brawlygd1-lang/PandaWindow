@@ -9,6 +9,7 @@
 #include <atomic>
 #include "Media.hpp"
 #include "AudioClip.hpp"
+#include "AndroidSound.hpp"
 
 #include "Replay.hpp"
 #include "Practice.hpp"
@@ -175,10 +176,28 @@ struct CustomVoice {
         void operator()(FMOD::Sound* s) const { s->release(); }
     };
     std::unique_ptr<FMOD::Sound, Release> sample;
+#ifdef __ANDROID__
+    std::shared_ptr<const std::vector<int16_t>> pcm;
+#endif
+    bool personal = false;
+
+    bool ready() const {
+#ifdef __ANDROID__
+        if (pcm && !pcm->empty()) return true;
+#endif
+        return bool(sample);
+    }
 
     std::string load(std::string bytes) {
         auto error = fw::prepareWave(bytes);
         if (!error.empty()) return error;
+#ifdef __ANDROID__
+        if (fw::AndroidSound::get().warmup()) {
+            pcm = std::make_shared<const std::vector<int16_t>>(fw::pcm48(bytes));
+            if (!pcm->empty()) return {};
+        }
+        pcm.reset();
+#endif
         auto* system = FMODAudioEngine::sharedEngine()->m_system;
         FMOD_CREATESOUNDEXINFO info{};
         info.cbsize = sizeof(info);
@@ -192,8 +211,11 @@ struct CustomVoice {
 
     std::string play() const {
         auto* engine = FMODAudioEngine::sharedEngine();
-        float volume = std::clamp(engine->m_sfxVolume, 0.f, 1.f);
-        if (!(volume > 0.f)) return "Sube el volumen de efectos de GD.";
+        float volume = std::clamp(float(Mod::get()->getSettingValue<int64_t>("cue-volume")) / 100.f, 0.f, 1.f);
+        if (!(volume > 0.f)) return "Sube Volumen PandaWindow en ajustes.";
+#ifdef __ANDROID__
+        if (pcm && !pcm->empty()) return fw::AndroidSound::get().play(pcm, volume);
+#endif
         FMOD::Channel* channel = nullptr;
         if (!sample || !engine->m_system ||
             engine->m_system->playSound(sample.get(), nullptr, true, &channel) != FMOD_OK || !channel)
@@ -258,15 +280,15 @@ struct Session {
             auto audio = !hasMeasurements ? std::string("Sin mediciones") :
                 sounds[0].empty() ? std::string("Sonido desactivado") :
                 !soundProblem.empty() ? soundProblem :
-                fmt::format("1 f: {} | 2 f: {}", voices[0].sample ? "personal" : "original",
-                    voices[1].sample ? "personal" : "original");
+                fmt::format("1 f: {} | 2 f: {}", voices[0].personal ? "personal" : "original",
+                    voices[1].personal ? "personal" : "original");
             return fmt::format("Showcase  |  Tick {}\nMuestras con desvio: {} de {}\n"
                 "Primera diferencia: {}\nMaximo consecutivo: {}\nDiferencias en dual: {}\n{}",
                 tick, monitor.differences, monitor.checked,
                 monitor.differences ? std::to_string(monitor.firstTick) : std::string("-"),
                 monitor.longest, monitor.dualChanges, audio);
         }
-        return fmt::format("PandaWindow 1.5.2  |  P1\n{}\n{}\n{}\n{}\nT toque / K tecla / B boton\nS salto / M macro / Q cola",
+        return fmt::format("PandaWindow 1.5.3  |  P1\n{}\n{}\n{}\n{}\nT toque / K tecla / B boton\nS salto / M macro / Q cola",
             deathState.line("Muerte"), restoredState.line("Retorno"),
             firstState.line("Paso 1"), liveState.line("Ultimo"));
     }
@@ -590,6 +612,9 @@ struct Session {
 
     void resetGame() {
         if (!scanning() && mode != Mode::Showcase) return;
+#ifdef __ANDROID__
+        if (mode == Mode::Showcase) fw::AndroidSound::get().stop();
+#endif
         if (!testInstalled) {
             oldTest = owner->m_isTestMode;
             testInstalled = true;
@@ -661,6 +686,9 @@ struct Session {
     }
 
     void detach() {
+#ifdef __ANDROID__
+        fw::AndroidSound::get().stop();
+#endif
         restorePitch();
         if (!flushResults()) log::warn("No se pudieron guardar las ventanas medidas.");
         restoreTestFlag();
@@ -825,8 +853,15 @@ struct Session {
                 if (!name.empty()) {
                     auto error = voices[i].load(fw::readWave(wavePath(name)));
                     if (!error.empty()) audioError(band, error);
+                    else voices[i].personal = true;
                 }
-                if (!voices[i].sample) FMODAudioEngine::sharedEngine()->preloadEffect(sounds[i]);
+                if (!voices[i].ready()) {
+                    auto error = voices[i].load(fw::readWave(std::filesystem::u8path(sounds[i])));
+                    if (!error.empty()) {
+                        audioError(band, error);
+                        FMODAudioEngine::sharedEngine()->preloadEffect(sounds[i]);
+                    }
+                }
             }
         }
         scanBudgetMs = static_cast<int>(Mod::get()->getSettingValue<int64_t>("scan-budget"));
@@ -985,7 +1020,8 @@ struct Session {
         ++totals[band];
         auto index = fw::soundIndex(cue->window.width());
         if (sounds[index].empty()) return;
-        if (voices[index].sample) {
+        if (Mod::get()->getSettingValue<int64_t>("cue-volume") <= 0) return;
+        if (voices[index].ready()) {
             auto error = voices[index].play();
             if (error.empty()) return;
             audioError(index, error);
@@ -1555,6 +1591,9 @@ class $modify(ShowcasePlayLayer, PlayLayer) {
         // PlayLayer invokes onExit when it opens the pause overlay too.
         if (session.owner == this) {
             session.restorePitch();
+#ifdef __ANDROID__
+            fw::AndroidSound::get().stop();
+#endif
             if (!m_isPaused) session.detach();
             else if (session.scanning()) {
                 session.lastScanFrame = {};
@@ -1640,11 +1679,15 @@ class CutPopup final : public Popup {
         refresh();
     }
     CustomVoice preview;
+    void listenOriginal() {
+        auto error = preview.load(fw::readWave(std::filesystem::u8path(defaultPath(band))));
+        if (error.empty()) error = preview.play();
+        message(error.empty() ? "Original  |  Reproduciendo" : error);
+    }
     void listenSaved() {
         auto name = customName(band);
         if (name.empty()) {
-            FMODAudioEngine::sharedEngine()->playEffect(defaultPath(band));
-            message("Original  |  Escuchar o elegir archivo");
+            listenOriginal();
             return;
         }
         auto error = preview.load(fw::readWave(wavePath(name)));
@@ -1692,22 +1735,47 @@ class CutPopup final : public Popup {
         std::promise<fw::Clip> task;
         result = task.get_future();
         auto* system = FMODAudioEngine::sharedEngine()->m_system;
-        std::thread([promise = std::move(task), path = source, range = selection, system]() mutable {
-            auto data = fw::readClip(path, range, system);
+        std::thread([promise = std::move(task), path = source, range = selection, system, probe]() mutable {
+            fw::Clip data;
+            if (probe) {
+                // Always probe the duration from the original file. Search
+                // from the start slider (0 for a newly chosen video).
+                auto metadata = fw::readClip(path, {}, system);
+                if (!metadata.error.empty()) data = std::move(metadata);
+                else {
+                    auto deadline = Clock::now() + std::chrono::seconds(18);
+                    data = fw::locateAudio(metadata.duration, range.start,
+                        [&](fw::Selection segment) { return fw::readClip(path, segment, system); },
+                        [&] { return Clock::now() < deadline; });
+                }
+            } else {
+                data = fw::readClip(path, range, system);
+            }
             decoding.clear();
             promise.set_value(std::move(data));
         }).detach();
-        message(probe ? "Leyendo pista..." : "Extrayendo recorte...");
+        message(probe ? "Buscando el primer sonido del video..." : "Extrayendo recorte...");
     }
     void poll(float) {
         if (!result.valid() || result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
         auto data = result.get();
-        if (!data.error.empty()) { message(data.error); return; }
         if (probing) {
-            selection.open(data.duration);
-            message(fmt::format("Pista de {:.2f} s  |  Recorta hasta 5 s", data.duration * .001));
-            refresh();
+            if (data.duration > 0) {
+                auto from = selection.start;
+                selection.open(data.duration);
+                selection.setStart(data.selectedStart >= 0 ? data.selectedStart : from);
+                if (data.selectedStart >= 0) selection.setLength(data.selectedLength);
+                zoom = -1;
+                cachedStart = selection.start;
+                cachedLength = selection.length;
+                cached = std::move(data.wave);
+                refresh();
+            }
+            message(data.error.empty() ?
+                fmt::format("Audio encontrado a {:.2f} s  |  Escuchar y Guardar", selection.start * .001) :
+                data.error);
         } else {
+            if (!data.error.empty()) { message(data.error); return; }
             cachedStart = selection.start;
             cachedLength = selection.length;
             cached = std::move(data.wave);
@@ -1745,8 +1813,12 @@ class CutPopup final : public Popup {
             selection = {};
             zoom = -1;
             refresh();
-            FMODAudioEngine::sharedEngine()->playEffect(defaultPath(band));
-            message("Sonido original restaurado");
+            listenOriginal();
+            return;
+        }
+        if (tag == 10) {
+            if (source.empty()) message("Elige el video original para buscar audio.");
+            else process(true, false);
             return;
         }
         if (!selection.duration) {
@@ -1762,23 +1834,24 @@ class CutPopup final : public Popup {
         refresh();
     }
     bool setupPanel(int i) {
-        if (!Popup::init(344.f, 258.f)) return false;
+        if (!Popup::init(344.f, 292.f)) return false;
         band = i;
         setTitle(fmt::format("Sonido  |  {} {}", soundWidths[i], i == 0 ? "frame" : "frames").c_str(), "goldFont.fnt", .67f);
-        status = label(215.f);
+        status = label(249.f);
         message(customName(band).empty() ? "Original  |  Escuchar o elegir archivo" : "Personalizado  |  Escuchar o cambiar");
-        button("Elegir archivo", 100, 187, 131, 1);
-        button("Usar original", 244, 187, 128, 2);
-        startText = label(161);
-        lengthText = label(101);
+        button("Elegir archivo", 100, 221, 131, 1);
+        button("Usar original", 244, 221, 128, 2);
+        startText = label(195);
+        lengthText = label(135);
         startSlider = Slider::create(this, menu_selector(CutPopup::startMoved), .99f);
         lengthSlider = Slider::create(this, menu_selector(CutPopup::lengthMoved), .99f);
-        startSlider->setPosition({172, 134});
-        lengthSlider->setPosition({172, 74});
+        startSlider->setPosition({172, 168});
+        lengthSlider->setPosition({172, 108});
         m_mainLayer->addChild(startSlider, 5);
         m_mainLayer->addChild(lengthSlider, 5);
-        button("-", 35, 134, 36, 6); button("+", 309, 134, 36, 7);
-        button("-", 35, 74, 36, 8); button("+", 309, 74, 36, 9);
+        button("-", 35, 168, 36, 6); button("+", 309, 168, 36, 7);
+        button("-", 35, 108, 36, 8); button("+", 309, 108, 36, 9);
+        button("Buscar sonido", 172, 65, 156, 10);
         button("Zoom", 55, 29, 78, 5);
         button("Escuchar", 167, 29, 97, 3);
         button("Guardar", 282, 29, 90, 4);

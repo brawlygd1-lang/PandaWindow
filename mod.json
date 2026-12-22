@@ -6,7 +6,7 @@
   },
   "id": "lukas.frame-window-showcase",
   "name": "Frame Window Showcase",
-  "version": "v1.5.2",
+  "version": "v1.5.3",
   "developer": "Lukas",
   "description": "Record a classic level in Practice, then measure and show click windows in one continuous replay.",
   "resources": {
@@ -83,6 +83,14 @@
       "name": "Sonido de frame window",
       "description": "Ocho tonos por dificultad. Los clicks faciles suenan agudos y los mas ajustados, graves.",
       "default": true
+    },
+    "cue-volume": {
+      "type": "int",
+      "name": "Volumen PandaWindow",
+      "description": "Volumen independiente de los efectos del juego (0 silencia PandaWindow).",
+      "default": 75,
+      "min": 0,
+      "max": 100
     },
     "trail": {
       "type": "bool",

@@ -1,5 +1,6 @@
 #pragma once
 #include "Clip.hpp"
+#include "AudioClip.hpp"
 #include <chrono>
 #include <memory>
 #include <Geode/fmod/fmod.hpp>
@@ -121,7 +122,12 @@ inline Clip androidClip(std::string const& path, Selection range) {
         auto i = AMediaCodec_dequeueOutputBuffer(decoder, &info, 2500);
         if (i == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
             Format f(AMediaCodec_getOutputFormat(decoder), AMediaFormat_delete);
-            if (f) format(f.get());
+            if (f) {
+                // Output encoding is negotiated by the decoder, not the input
+                // file's compressed track. Android defaults to signed PCM16.
+                encoding = 2;
+                format(f.get());
+            }
         } else if (i >= 0) {
             bool valid = true;
             if (info.size > 0 && !(info.flags & AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG)) {

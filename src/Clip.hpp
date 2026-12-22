@@ -21,7 +21,7 @@ struct Selection {
     void open(int ms) {
         duration = std::max(0, ms);
         start = 0;
-        setLength(duration > maxClipMs ? 1000 : duration);
+        setLength(duration);
     }
 };
 
@@ -29,6 +29,7 @@ struct Clip {
     int duration = 0;
     std::string wave;
     std::string error;
+    int selectedStart = -1, selectedLength = 0;
     static Clip fail(std::string message) { return {0, {}, std::move(message)}; }
 };
 
@@ -65,10 +66,17 @@ struct Cut {
         rate = hz;
         int width = stride(format);
         int frame = channels * width;
-        int64_t count = bytes / frame;
-        int64_t skip = std::max<int64_t>(0, ((range.start * 1000LL - timeUs) * hz + 500000) / 1000000);
-        int64_t end = ((range.start + range.length) * 1000LL - timeUs) * hz;
-        count = std::min(count, (end + 500000) / 1000000);
+        // Preserve presentation timestamps, including gaps at the start of a
+        // video. Ignore repeated samples if adjacent buffers overlap.
+        int64_t offset = std::llround((timeUs - range.start * 1000LL) * hz / 1000000.0);
+        int64_t limit = int64_t(range.length) * hz / 1000;
+        int64_t count = std::min<int64_t>(bytes / frame, limit - offset);
+        int64_t skip = std::max<int64_t>(0, int64_t(samples.size()) - offset);
+        if (skip >= count) return true;
+        if (offset > int64_t(samples.size())) {
+            samples.resize(static_cast<std::size_t>(offset), 0.f);
+            if (channels == 2) left.resize(samples.size(), 0.f);
+        }
         for (int64_t i = skip; i < count && !full(); ++i) {
             float f = amplitude(data + i * frame, format);
             if (channels == 2) left.push_back(f);
@@ -98,7 +106,9 @@ struct Cut {
         float monoPeak = peakOf(samples);
         bool cancel = left.size() == samples.size() && monoPeak < .08f * peakOf(left);
         auto const& track = cancel ? left : samples;
-        float peak = std::max(.65f, cancel ? peakOf(left) : monoPeak);
+        // Avoid quantizing a very quiet effect into zero samples. Cap the
+        // gain so numerical decoder noise is not promoted to full volume.
+        float peak = std::max(.002f, cancel ? peakOf(left) : monoPeak);
         for (std::size_t i = 0; i < samples.size(); ++i) {
             float fade = std::min({1.f, i * 2000.f / rate, (samples.size() - 1 - i) * 150.f / rate});
             number(static_cast<uint16_t>(std::lround(track[i] * fade * 21300.f / peak)), 2);

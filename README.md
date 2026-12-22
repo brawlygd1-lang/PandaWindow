@@ -2,11 +2,17 @@
 
 Mod de **Geode 6.1.0** para **Geometry Dash 2.2091**. Graba niveles clásicos en práctica, prueba los márgenes de sus pulsaciones y reproduce la ruta en modo normal con círculos numerados, estela y un contador por rangos.
 
-## Sonidos personalizados en la versión 1.5.2
+## Sonidos personalizados en la versión 1.5.3
+
+- Al elegir un video, PandaWindow busca automáticamente el primer sonido audible y selecciona hasta cinco segundos desde ese punto. **Buscar sonido** repite la búsqueda desde la posición de Inicio, hasta un minuto de pista o el límite de tiempo de búsqueda. Puedes ajustar el resultado antes de guardarlo.
+- En Android el reproductor de clips usa una salida PCM de Android separada del mezclador de GD. **Volumen PandaWindow** (75 % inicialmente) es independiente del volumen de efectos del juego. El volumen multimedia del celular debe estar activo. Los sonidos originales y personalizados usan la misma salida. El reproductor reutiliza cuatro canales; al llenarse, reinicia el más antiguo.
+- El motor y los ajustes de práctica, medición y trayectoria se mantienen. Los archivos de audio válidos siguen siendo compatibles. Si un recorte guardado estaba en silencio, es necesario elegir el video de nuevo y guardarlo después de escuchar el tramo audible.
+
+## Sonidos personalizados
 
 **Pausa → Frame Windows → Sonidos** permite comprobar por separado **1 frame** y **2 frames**. Abre cada uno y toca **Escuchar**. Si ya aparece **Personalizado** y se oye tu recorte, puedes usarlo directamente. Si falta o está en silencio, elige el video, ajusta el inicio al golpe y pulsa **Guardar**. Al guardar, PandaWindow verifica el WAV, lo carga y lo reproduce. Los recortes válidos anteriores se pueden seguir usando.
 
-Los clips personalizados se precargan en memoria al iniciar el Showcase. El reproductor usa el volumen de efectos de GD. Revisa **Sonido de frame window** en los ajustes del mod. Durante el Showcase, **Diagnostico** muestra qué sonido cargó para 1 y 2 frames o el primer problema detectado. Si falla un recorte se usa el sonido original de ese margen.
+Los clips personalizados se precargan en memoria al iniciar el Showcase. El reproductor usa Volumen PandaWindow. Revisa **Sonido de frame window** en los ajustes del mod. Durante el Showcase, **Diagnostico** muestra qué sonido cargó para 1 y 2 frames o el primer problema detectado. Si falla un recorte se usa el sonido original de ese margen.
 
 ## Cambios de la versión 1.5.1
 
@@ -54,7 +60,7 @@ Los jobs usan el SDK declarado en `mod.json` y una revisión fija de los binding
 1. Juega un nivel clásico oficial, online o local desde el inicio. El botón **Frame Windows** está en la esquina inferior derecha de la pausa.
 2. Elige **Grabar practica**. Esto activa práctica y empieza a registrar desde el 0 %. Al morir se vuelve al checkpoint. **Reiniciar** en pausa vuelve al inicio sin desactivar la grabación. Se descarta la parte fallida y se registran las órdenes del juego al reaparecer. Llegar al final guarda la macro automáticamente. Para guardar antes, usa **Pausa → Frame Windows → Guardar tramo**.
 3. Si ya tienes una macro del mismo nivel, puedes usar **Importar** con un archivo GDR en JSON (`.gdr.json` o `.gdr` con contenido JSON). El mod comprueba que llega al final antes de guardarla. Usa la misma versión del nivel y sus objetos. Los formatos binarios y las correcciones de posición específicas de otros bots quedan fuera de este importador.
-4. Elige **Showcase** para revisar la macro de corrido en modo normal. Las ventanas que ya mediste muestran círculos, contador y un click sonoro que usa el volumen de efectos del juego. El juego marca la reproducción automática como prueba. Puedes capturarla con el grabador de pantalla de tu Samsung.
+4. Elige **Showcase** para revisar la macro de corrido en modo normal. Las ventanas que ya mediste muestran círculos, contador y un click sonoro que usa el volumen de PandaWindow. El juego marca la reproducción automática como prueba. Puedes capturarla con el grabador de pantalla de tu Samsung.
 5. Abre **Frame Windows → Medir** para calcular ventanas. El mod verifica una vez la ruta en modo normal y luego prueba variantes de los clicks de la macro guardada. Si falla la ruta original, muestra el tick de la muerte. Al terminar la medición se abre la pausa. Vuelve a **Frame Windows** para ver el resultado y elegir **Showcase**. **Detener** conserva las mediciones ya terminadas. Para medir por partes, usa **Medir desde el click** y **Medir hasta el click** con el mismo radio, horizonte y ajuste de soltada.
 
 **Medicion rapida** confirma hasta 11 ticks válidos por click. Desactívala si necesitas probar el radio completo. **Tiempo de medicion por cuadro** regula cuánto tiempo se dedica a simular en cada cuadro. **Exportar CSV** guarda los resultados de cada click.

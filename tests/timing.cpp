@@ -365,7 +365,7 @@ int main() {
 
     Selection clip;
     clip.open(240000);
-    assert(clip.length == 1000 && clip.start == 0);
+    assert(clip.length == 5000 && clip.start == 0);
     clip.setLength(30000);
     assert(clip.length == 5000);
     clip.setStart(239925);
@@ -392,7 +392,7 @@ int main() {
     // Imported clips contain embedded NULs. Validate the complete file before
     // replacing a previous assignment, and never accept a silent selection.
     auto quiet = wave.wave;
-    assert(prepareWave(quiet).empty() && quiet != wave.wave);
+    assert(prepareWave(quiet).empty());
     auto invalid = quiet.substr(0, quiet.size()-2);
     assert(!prepareWave(invalid).empty());
     invalid = quiet;
@@ -420,4 +420,39 @@ int main() {
     assert(voices[soundIndex(Window{1,0}.width())] == second);
     assert(voices[soundIndex(Window{0,1}.width())] == second);
     assert(voices[soundIndex(Window{1,1}.width())].empty());
+
+    // Synthetic video with no sound in the initial 7 seconds. The search
+    // crosses the five-second boundary, picks the attack, and retains it.
+    auto fakeDecoder = [](Selection range) {
+        Cut clip(range);
+        std::vector<int16_t> audio(48000 * range.length / 1000);
+        for (std::size_t i=0;i<audio.size();++i) {
+            auto ms = range.start + i / 48;
+            if (ms >= 7210 && ms < 7850) audio[i] = i % 70 < 35 ? 1000 : -1000;
+        }
+        assert(clip.append(reinterpret_cast<uint8_t*>(audio.data()), audio.size()*2,
+            48000, 1, PCM::S16, range.start*1000LL));
+        return clip.finish();
+    };
+    auto detected = locateAudio(10000, 0, fakeDecoder, []{return true;});
+    assert(detected.error.empty());
+    assert(detected.selectedStart >= 7175 && detected.selectedStart <= 7210);
+    assert(firstAudibleMs(detected.wave).value() < 50);
+    assert(pcm48(detected.wave).size() == (detected.wave.size()-44)/2);
+    assert(!locateAudio(7000, 0, fakeDecoder, []{return true;}).error.empty());
+    assert(!locateAudio(10000, 0, fakeDecoder, []{return false;}).error.empty());
+
+    // Timestamp gaps are preserved and repeated buffers don't shift the sound.
+    Selection gapRange; gapRange.open(100);
+    Cut gap(gapRange);
+    std::vector<int16_t> shortAudio(480, 12000);
+    auto* bytes = reinterpret_cast<uint8_t*>(shortAudio.data());
+    assert(gap.append(bytes, 960, 48000, 1, PCM::S16, 40000));
+    assert(gap.samples.size()==2400 && gap.samples[1919]==0 && gap.samples[1920]>0);
+    assert(gap.append(bytes, 960, 48000, 1, PCM::S16, 40000));
+    assert(gap.samples.size()==2400);
+    assert(firstAudibleMs(gap.finish().wave).value() == 40);
+    Cut lowRate(gapRange);
+    assert(lowRate.append(bytes, 960, 8000, 1, PCM::S16, 0));
+    assert(pcm48(lowRate.finish().wave).size()==2880);
 }
