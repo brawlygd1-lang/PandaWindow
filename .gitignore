@@ -1,2 +1,2 @@
-/build*/
-/timing-test
+build/
+*.geode
