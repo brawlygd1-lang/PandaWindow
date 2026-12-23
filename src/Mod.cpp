@@ -261,7 +261,7 @@ class ImageEditor final : public CCLayer {
         if(draft.size()>=maxItems){text("Limite de 10 imagenes. Borra una para continuar.");return;}
         picking=true;
         file::FilePickOptions opts;
-        opts.filters.push_back({"Imagenes",{"*.png","*.jpg","*.jpeg","*.bmp","*.tga","*.gif"}});
+        opts.filters.push_back({"Imagenes y videos",{"*.png","*.jpg","*.jpeg","*.bmp","*.tga","*.gif","*.mp4","*.m4v","*.mov"}});
         Ref<ImageEditor> self=this;
         async::spawn(file::pick(file::PickMode::OpenFile,std::move(opts)),[self](file::PickResult result){
             if(self->closed || !self->getParent()) return;
@@ -269,7 +269,7 @@ class ImageEditor final : public CCLayer {
             if(result.isErr()){self->text("Error al abrir el selector.");return;}
             auto path=result.unwrap();
             if(!path){self->refresh();return;}
-            self->text("Preparando imagen...");
+            self->text("Preparando archivo...");
             std::promise<Media> work;
             self->decoding=work.get_future();
             std::thread([promise=std::move(work),name=path->string()]() mutable {
@@ -307,7 +307,7 @@ class ImageEditor final : public CCLayer {
     Point local(CCTouch* touch){
         auto p=convertToNodeSpace(touch->getLocation());return {p.x,p.y};
     }
-    void release(CCTouch* t,bool cancel){
+    void endTouch(CCTouch* t,bool cancel){
         if(t==buttonFinger){
             buttonFinger=nullptr;
             int op=action;action=-1;
@@ -387,8 +387,8 @@ public:
         else gesture.drag(item.item,screen,a);
         preview->apply(selection,item);drawSelection();
     }
-    void ccTouchEnded(CCTouch* t,CCEvent*) override {release(t,false);}
-    void ccTouchCancelled(CCTouch* t,CCEvent*) override {release(t,true);}
+    void ccTouchEnded(CCTouch* t,CCEvent*) override {endTouch(t,false);}
+    void ccTouchCancelled(CCTouch* t,CCEvent*) override {endTouch(t,true);}
     void update(float) override {
         if(!decoding.valid() || decoding.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
         unscheduleUpdate();

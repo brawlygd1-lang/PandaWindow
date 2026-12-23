@@ -70,17 +70,32 @@ static Media gif(std::vector<uint8_t> const& bytes,int w,int h) {
     return m;
 }
 
+#if defined(__ANDROID__) || defined(_WIN32)
+Media video(std::string const& path);
+#endif
 Media readMedia(std::string const& path) {
     std::ifstream f(std::filesystem::path(std::u8string(reinterpret_cast<char8_t const*>(path.data()),path.size())),std::ios::binary|std::ios::ate);
     if(!f) return Media::fail("Elige un archivo guardado en el dispositivo.");
     auto length=static_cast<std::streamoff>(f.tellg());
     if(length<8 || length>32*1024*1024) return Media::fail("Archivo vacio o mayor a 32 MB.");
+#if defined(__ANDROID__) || defined(_WIN32)
+    // Detect local MP4/MOV containers by their box type, including files
+    // copied to a temporary path without a filename extension by the picker.
+    f.seekg(0);
+    char header[8]{};
+    if(!f.read(header,8)) return Media::fail("Error al leer el archivo.");
+    if(!std::memcmp(header+4,"ftyp",4) || !std::memcmp(header+4,"moov",4) ||
+        !std::memcmp(header+4,"mdat",4)) {
+        f.close();
+        return video(path);
+    }
+#endif
     std::vector<uint8_t> bytes(static_cast<size_t>(length));
     f.seekg(0);
     if(!f.read(reinterpret_cast<char*>(bytes.data()),length)) return Media::fail("Error al leer el archivo.");
     int w=0,h=0,c=0;
     if(!stbi_info_from_memory(bytes.data(),int(length),&w,&h,&c) || w<1 || h<1)
-        return Media::fail("Usa PNG, JPG, BMP, TGA o GIF.");
+        return Media::fail("Usa PNG, JPG, BMP, TGA, GIF o MP4 de hasta 3 s.");
     bool animated=std::memcmp(bytes.data(),"GIF8",4)==0;
     if(int64_t(w)*h>(animated?4200000:16800000) || w>8192 || h>8192)
         return Media::fail("Resolucion demasiado alta. Reduce la imagen.");
