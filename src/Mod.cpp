@@ -212,7 +212,7 @@ class ImageEditor final : public CCLayer {
         bool locked=valid() && draft[selection].item.locked;
         lockText->setString(locked?"Liberar":"Congelar");
         number->setString(fmt::format("Capa {}/{}",selection+1,draft.size()).c_str());
-        text(!valid()?"Toca + Imagen para empezar":locked?"Imagen congelada. Toca Liberar para editar.":
+        text(!valid()?"Toca + Imagen para empezar":locked?"Todo congelado. Toca Liberar para editar.":
              "Arrastra para mover. Pellizca o tira de la esquina para ajustar.");
         confirmUntil={};
     }
@@ -286,7 +286,7 @@ class ImageEditor final : public CCLayer {
         if(i==0){pick();return;}
         if(!valid()) return;
         if(i==1) selection=(selection+1)%int(draft.size());
-        if(i==2) draft[selection].item.locked=!draft[selection].item.locked;
+        if(i==2) lockAll(draft,!draft.front().item.locked);
         if(i==3){
             if(Clock::now()>confirmUntil){
                 confirmUntil=Clock::now()+std::chrono::seconds(3);
@@ -338,6 +338,7 @@ public:
         pause->setOpacity(0);
         if(auto* canvas=getCanvas(PlayLayer::get())) canvas->setVisible(false);
         draft=library();
+        if(!draft.empty()) lockAll(draft,draft.front().item.locked);
         selection=int(draft.size())-1;
         preview=Canvas::make();addChild(preview);
         border=CCDrawNode::create();addChild(border,2);
@@ -402,7 +403,9 @@ public:
         while(std::filesystem::exists(mediaPath(id),ec)) ++id;
         if(ec || !writeBytes(id,media)){if(!ec)eraseAsset(id);text("No se pudo guardar la imagen.");return;}
         added.push_back(id);
-        draft.push_back({Item{id},art});
+        Item entry{id};
+        entry.locked=!draft.empty() && draft.front().item.locked;
+        draft.push_back({entry,art});
         selection=int(draft.size())-1;
         rebuild();
     }

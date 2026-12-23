@@ -24,6 +24,10 @@ struct Item {
     float x=.5f,y=.5f,extent=.38f;
     bool locked=false;
 };
+template <class Entries>
+void lockAll(Entries& entries, bool state) {
+    for(auto& entry:entries) entry.item.locked=state;
+}
 struct Box {
     Point center, half;
     bool hit(Point p) const {

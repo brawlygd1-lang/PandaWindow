@@ -12,6 +12,17 @@ int main(){
     g.drag(pic,screen,{260,160});
     assert(std::abs(pic.extent-1.14f)<.001f);
     pic.locked=true;
+    struct Entry { Item item; };
+    std::vector<Entry> layers{{Item{1}},{Item{2}},{Item{3}}};
+    lockAll(layers,true);
+    for(auto& layer:layers) {
+        auto before=encode({layer.item});
+        g.drag(layer.item,screen,{50,50});
+        g.pinch(layer.item,screen,{150,20},{190,110});
+        assert(layer.item.locked && before==encode({layer.item}));
+    }
+    lockAll(layers,false);
+    for(auto const& layer:layers) assert(!layer.item.locked);
     auto saved=encode({pic});
     g.pinch(pic,screen,{0,0},{20,30});g.drag(pic,screen,{0,10});
     assert(saved==encode({pic}));
