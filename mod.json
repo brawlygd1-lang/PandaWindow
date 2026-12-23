@@ -3,7 +3,7 @@
   "gd": {"android": "2.2091", "win": "2.2091"},
   "id": "lukas.panda-images",
   "name": "PandaImages",
-  "version": "v1.0.0",
+  "version": "v1.1.0",
   "developer": "Lukas",
   "description": "Add images and silent animations to every level. Edit your layout from the pause menu."
 }

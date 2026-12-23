@@ -7,11 +7,10 @@
 #include <sstream>
 #include <locale>
 #include <iomanip>
+#include <unordered_set>
 
 namespace piart {
-constexpr int maxItems = 10;
 constexpr size_t MiB = 1024u * 1024u;
-constexpr size_t totalBytes = 40 * MiB;
 constexpr size_t itemBytes = 16 * MiB;
 constexpr int maxFrames = 240;
 struct Point { float x=0,y=0; };
@@ -69,14 +68,17 @@ inline std::string encode(std::vector<Item> const& items) {
 }
 inline std::vector<Item> decodeLayout(std::string const& bytes) {
     std::istringstream in(bytes); in.imbue(std::locale::classic());
-    std::string version; int n;
-    if(!(in>>version>>n) || version!="PI1" || n<0 || n>maxItems) return {};
+    std::string version; size_t n;
+    // Each record requires at least ten characters. Reject impossible counts
+    // without imposing an arbitrary number of images on valid saved layouts.
+    if(!(in>>version>>n) || version!="PI1" || n>bytes.size()/10) return {};
     std::vector<Item> items;
-    for(int k=0;k<n;++k) {
+    std::unordered_set<uint64_t> ids;
+    for(size_t k=0;k<n;++k) {
         Item i;
         if(!(in>>i.id>>i.x>>i.y>>i.extent>>i.locked) || !i.id ||
             !(i.x>=0 && i.x<=1 && i.y>=0 && i.y<=1 && i.extent>=.055f && i.extent<=2.5f)) return {};
-        for(auto const& prior:items) if(prior.id==i.id) return {};
+        if(!ids.insert(i.id).second) return {};
         items.push_back(i);
     }
     return items;

@@ -7,6 +7,9 @@
 #include <fstream>
 #include <future>
 #include <memory>
+#include <limits>
+#include <new>
+#include <unordered_set>
 #include <thread>
 #include "Layout.hpp"
 
@@ -16,13 +19,20 @@ using namespace piart;
 using Clock = std::chrono::steady_clock;
 struct Art {
     Point pixels;
-    size_t bytes=0;
     std::vector<Ref<CCTexture2D>> frames;
     std::vector<int> ends;
 };
 using Asset = std::shared_ptr<Art>;
 struct LayerItem { Item item; Asset art; };
 using Layout = std::vector<LayerItem>;
+constexpr auto noSelection = std::numeric_limits<size_t>::max();
+Point assetSize(LayerItem const& item){return item.art?item.art->pixels:Point{1.f,1.f};}
+std::unordered_set<uint64_t> idsOf(Layout const& items){
+    std::unordered_set<uint64_t> ids;
+    ids.reserve(items.size());
+    for(auto const& entry:items) ids.insert(entry.item.id);
+    return ids;
+}
 
 Point screenSize() {
     auto s=CCDirector::sharedDirector()->getWinSize();
@@ -56,19 +66,12 @@ void eraseAsset(uint64_t id){
     std::error_code ec;
     std::filesystem::remove(mediaPath(id),ec);
 }
-bool contains(Layout const& items,uint64_t id){
-    return std::any_of(items.begin(),items.end(),[id](auto const& a){return a.item.id==id;});
-}
-size_t usage(Layout const& items) {
-    size_t bytes=0;
-    for(auto const& i:items) bytes+=i.art->bytes;
-    return bytes;
-}
 Asset upload(Media const& media){
     if(!media.valid()) return {};
     auto art=std::make_shared<Art>();
     art->pixels={float(media.width),float(media.height)};
-    art->bytes=media.pixels.size();
+    art->frames.reserve(media.durations.size());
+    art->ends.reserve(media.durations.size());
     int total=0;
     size_t stride=size_t(media.width)*media.height*4;
     for(size_t i=0;i<media.durations.size();++i){
@@ -92,9 +95,14 @@ Layout& library(){
         auto data=file::readString(layoutPath());
         if(data.isOk()){
             for(auto item:decodeLayout(data.unwrap())){
-                auto media=unpack(readBytes(item.id));
-                if(usage(loaded)+media.pixels.size()>totalBytes) continue;
-                if(auto art=upload(media)) loaded.push_back({item,art});
+                Asset art;
+                try {
+                    art=upload(unpack(readBytes(item.id)));
+                } catch (std::bad_alloc const&) {
+                    // Preserve the layout even when a texture cannot fit in memory.
+                }
+                if(!art) log::warn("PandaImages: could not load image {}; preserving its saved layer",item.id);
+                loaded.push_back({item,std::move(art)});
             }
         }
         return loaded;
@@ -104,17 +112,19 @@ Layout& library(){
 bool commit(Layout const& edited){
     std::vector<Item> items;
     for(auto const& entry:edited) items.push_back(entry.item);
+    auto kept=idsOf(edited);
+    Layout next=edited;
     if(file::writeStringSafe(layoutPath(),encode(items)).isErr()) return false;
     auto& previous=library();
-    for(auto const& a:previous) if(!contains(edited,a.item.id)) eraseAsset(a.item.id);
-    previous=edited;
+    for(auto const& a:previous) if(!kept.contains(a.item.id)) eraseAsset(a.item.id);
+    previous.swap(next);
     return true;
 }
 
 // A display-only node. It never registers as a touch, mouse or keyboard delegate.
 class Canvas final : public CCNode {
     struct Movie { CCSprite* sprite; Asset art; size_t shown=0; };
-    std::vector<CCSprite*> sprites;
+    std::vector<CCNode*> sprites;
     std::vector<Movie> movies;
     double elapsed=0;
 public:
@@ -125,7 +135,7 @@ public:
         return c;
     }
     void apply(size_t i,LayerItem const& a) {
-        auto rect=box(a.item,screenSize(),a.art->pixels);
+        auto rect=box(a.item,screenSize(),assetSize(a));
         auto* s=sprites[i];
         s->setPosition(cc(rect.center));
         s->setScale(2.f*rect.half.x/std::max(.01f,s->getContentSize().width));
@@ -134,17 +144,28 @@ public:
         unscheduleUpdate();
         removeAllChildrenWithCleanup(true);
         sprites.clear();movies.clear();elapsed=0;
-        for(auto const& a:items) {
-            auto* sprite=CCSprite::createWithTexture(a.art->frames.front().data());
-            sprite->setAnchorPoint({.5f,.5f});
-            addChild(sprite);
-            applyAfterAdd(sprite,a);
-            if(a.art->frames.size()>1) movies.push_back({sprite,a.art,0});
-        }
-        if(!movies.empty()) scheduleUpdate();
+        for(auto const& a:items) appendItem(a);
     }
-    void applyAfterAdd(CCSprite* sprite,LayerItem const& a){
-        sprites.push_back(sprite);apply(sprites.size()-1,a);
+    void appendItem(LayerItem const& a){
+        auto* sprite=a.art?CCSprite::createWithTexture(a.art->frames.front().data()):nullptr;
+        // A missing texture leaves its layer selectable and removable in the editor.
+        auto* node=sprite?static_cast<CCNode*>(sprite):CCNode::create();
+        node->setAnchorPoint({.5f,.5f});
+        addChild(node);
+        sprites.push_back(node);
+        apply(sprites.size()-1,a);
+        if(sprite && a.art->frames.size()>1){
+            bool first=movies.empty();
+            movies.push_back({sprite,a.art,0});
+            if(first) scheduleUpdate();
+        }
+    }
+    void removeItem(size_t index){
+        auto* node=sprites.at(index);
+        std::erase_if(movies,[node](auto const& movie){return movie.sprite==node;});
+        if(movies.empty()) unscheduleUpdate();
+        sprites.erase(sprites.begin()+index);
+        node->removeFromParentAndCleanup(true);
     }
     void update(float dt) override {
         if(!isVisible() || !std::isfinite(dt) || dt<=0) return;
@@ -176,7 +197,7 @@ class ImageEditor final : public CCLayer {
     CCLabelBMFont* number=nullptr;
     CCLabelBMFont* lockText=nullptr;
     Point screen{};
-    int selection=-1;
+    size_t selection=noSelection;
     bool bottom=true, picking=false, closed=false;
     std::future<Media> decoding;
     Clock::time_point confirmUntil{};
@@ -186,9 +207,9 @@ class ImageEditor final : public CCLayer {
     Gesture gesture{};
     struct Button {float start,end;};
     std::array<Button,7> buttons{};
-    bool valid() const {return selection>=0 && selection<int(draft.size());}
+    bool valid() const {return selection<draft.size();}
     bool busy() const {return picking || decoding.valid();}
-    Box bounds(int i) const {return box(draft[i].item,screen,draft[i].art->pixels);}
+    Box bounds(size_t i) const {return box(draft[i].item,screen,assetSize(draft[i]));}
     void text(std::string const& value){
         hint->setString(value.c_str());
         hint->setScale(std::min(.33f,(screen.x-24.f)/std::max(1.f,hint->getContentSize().width)));
@@ -211,8 +232,9 @@ class ImageEditor final : public CCLayer {
         drawSelection();
         bool locked=valid() && draft[selection].item.locked;
         lockText->setString(locked?"Liberar":"Congelar");
-        number->setString(fmt::format("Capa {}/{}",selection+1,draft.size()).c_str());
-        text(!valid()?"Toca + Imagen para empezar":locked?"Todo congelado. Toca Liberar para editar.":
+        number->setString(fmt::format("Capa {}/{}",valid()?selection+1:0,draft.size()).c_str());
+        number->setScale(std::min(.43f,(buttons[1].end-buttons[1].start-10.f)/std::max(1.f,number->getContentSize().width)));
+        text(!valid()?"Toca + Imagen para empezar":!draft[selection].art?"Imagen no disponible. Se conserva en el guardado.":locked?"Todo congelado. Toca Liberar para editar.":
              "Arrastra para mover. Pellizca o tira de la esquina para ajustar.");
         confirmUntil={};
     }
@@ -226,7 +248,7 @@ class ImageEditor final : public CCLayer {
             l->setPosition({x,y});l->setColor(color);toolbar->addChild(l,2);
             return l;
         };
-        constexpr char const* names[]={"+ Imagen","Capa 10/10","Congelar","Borrar","Mover barra","Cancelar","Guardar"};
+        constexpr char const* names[]={"+ Imagen","Capa 0/0","Congelar","Borrar","Mover barra","Cancelar","Guardar"};
         constexpr float weights[]={.16f,.15f,.15f,.11f,.15f,.14f,.14f};
         float x=4.f;
         for(int i=0;i<7;++i) {
@@ -245,7 +267,8 @@ class ImageEditor final : public CCLayer {
     void restore(){
         if(closed) return;
         closed=true;
-        for(auto id:added) if(!contains(library(),id)) eraseAsset(id);
+        auto kept=idsOf(library());
+        for(auto id:added) if(!kept.contains(id)) eraseAsset(id);
         for(auto& node:hidden) if(node->getParent()==pauseLayer) node->setVisible(true);
         if(pauseLayer && getParent()==pauseLayer) pauseLayer->setOpacity(opacity);
         if(auto* canvas=getCanvas(PlayLayer::get())) canvas->setVisible(true);
@@ -258,7 +281,6 @@ class ImageEditor final : public CCLayer {
         removeFromParentAndCleanup(true);
     }
     void pick(){
-        if(draft.size()>=maxItems){text("Limite de 10 imagenes. Borra una para continuar.");return;}
         picking=true;
         file::FilePickOptions opts;
         opts.filters.push_back({"Imagenes y videos",{"*.png","*.jpg","*.jpeg","*.bmp","*.tga","*.gif","*.mp4","*.m4v","*.mov"}});
@@ -273,7 +295,9 @@ class ImageEditor final : public CCLayer {
             std::promise<Media> work;
             self->decoding=work.get_future();
             std::thread([promise=std::move(work),name=path->string()]() mutable {
-                promise.set_value(readMedia(name));
+                try {promise.set_value(readMedia(name));}
+                catch (std::bad_alloc const&) {promise.set_value(Media::fail("Memoria insuficiente para este archivo."));}
+                catch (std::exception const&) {promise.set_value(Media::fail("No se pudo preparar el archivo."));}
             }).detach();
             self->scheduleUpdate();
         });
@@ -285,16 +309,17 @@ class ImageEditor final : public CCLayer {
         if(i==4){bottom=!bottom;toolbar->setPositionY(bottom?0.f:screen.y-54.f);return;}
         if(i==0){pick();return;}
         if(!valid()) return;
-        if(i==1) selection=(selection+1)%int(draft.size());
+        if(i==1) selection=(selection+1)%draft.size();
         if(i==2) lockAll(draft,!draft.front().item.locked);
         if(i==3){
             if(Clock::now()>confirmUntil){
                 confirmUntil=Clock::now()+std::chrono::seconds(3);
                 text("Toca Borrar otra vez para quitar esta imagen.");return;
             }
+            preview->removeItem(selection);
             draft.erase(draft.begin()+selection);
-            selection=int(draft.size())-1;
-            rebuild();return;
+            selection=draft.empty()?noSelection:draft.size()-1;
+            refresh();return;
         }
         refresh();
     }
@@ -339,7 +364,7 @@ public:
         if(auto* canvas=getCanvas(PlayLayer::get())) canvas->setVisible(false);
         draft=library();
         if(!draft.empty()) lockAll(draft,draft.front().item.locked);
-        selection=int(draft.size())-1;
+        selection=draft.empty()?noSelection:draft.size()-1;
         preview=Canvas::make();addChild(preview);
         border=CCDrawNode::create();addChild(border,2);
         setupBar();rebuild();
@@ -366,10 +391,10 @@ public:
         if(busy()) return true;
         bool corner=valid() && !draft[selection].item.locked && distance(p,bounds(selection).grip())<12.f;
         if(!corner && !(valid() && bounds(selection).hit(p))){
-            int chosen=-1;
-            for(int i=int(draft.size())-1;i>=0;--i)
-                if(bounds(i).hit(p)){chosen=i;break;}
-            if(chosen<0) return true;
+            size_t chosen=noSelection;
+            for(size_t i=draft.size();i>0;--i)
+                if(bounds(i-1).hit(p)){chosen=i-1;break;}
+            if(chosen==noSelection) return true;
             selection=chosen;
         }
         refresh();
@@ -395,8 +420,9 @@ public:
         unscheduleUpdate();
         auto media=decoding.get();
         if(!media.valid()){text(media.error.empty()?"Imagen incompatible.":media.error);return;}
-        if(usage(draft)+media.pixels.size()>totalBytes){text("Limite de memoria. Quita una animacion.");return;}
-        auto art=upload(media);
+        Asset art;
+        try {art=upload(media);}
+        catch (std::bad_alloc const&) {text("Memoria insuficiente para cargar esta imagen.");return;}
         if(!art){text("El dispositivo no pudo cargar la textura.");return;}
         uint64_t id=static_cast<uint64_t>(Clock::now().time_since_epoch().count())|1;
         std::error_code ec;
@@ -406,8 +432,9 @@ public:
         Item entry{id};
         entry.locked=!draft.empty() && draft.front().item.locked;
         draft.push_back({entry,art});
-        selection=int(draft.size())-1;
-        rebuild();
+        selection=draft.size()-1;
+        preview->appendItem(draft.back());
+        refresh();
     }
 };
 }

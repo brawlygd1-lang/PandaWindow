@@ -29,6 +29,17 @@ int main(){
     assert(encode(decodeLayout(saved))==saved);
     assert(decodeLayout("PI1 2 1 0 0 1 0 1 0 0 1 0").empty());
     assert(decodeLayout("PI1 1 42 0 0 55 0").empty());
+    // Old saves keep their order and all new layouts can exceed ten elements.
+    std::vector<Item> many;
+    for(uint64_t id=1;id<=10000;++id) many.push_back({id,.25f,.75f,.3f,id%2==0});
+    auto encoded=encode(many);
+    auto loaded=decodeLayout(encoded);
+    assert(loaded.size()==many.size() && encode(loaded)==encoded);
+    assert(decodeLayout("PI1 -1").empty());
+    assert(decodeLayout("PI1 18446744073709551615").empty());
+    assert(decodeLayout(encoded.substr(0,encoded.size()/2)).empty());
+    many.push_back(many.front());
+    assert(decodeLayout(encode(many)).empty());
     auto b=box(pic,screen,{400,200});assert(b.half.x==2*b.half.y && b.hit(b.center));
     Media m{2,1,{60,140},std::vector<uint8_t>(16,128),{}};
     auto packed=pack(m);
