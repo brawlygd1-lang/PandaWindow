@@ -20,16 +20,16 @@ Point screenSize(){auto s=CCDirector::sharedDirector()->getWinSize();return {s.w
 CCPoint cc(Point p){return {p.x,p.y};}
 ccColor3B tint(uint32_t rgb){return {GLubyte(rgb>>16),GLubyte(rgb>>8),GLubyte(rgb)};}
 auto savePath(){return Mod::get()->getSaveDir()/"text-layout.pt";}
-Layout& library(){
-    static Layout saved=[]{
+pt::Layout& library(){
+    static pt::Layout saved=[]{
         auto data=file::readString(savePath());
         if(data.isOk())if(auto l=decode(data.unwrap()))return std::move(*l);
-        return Layout{};
+        return pt::Layout{};
     }();
     return saved;
 }
-bool save(Layout const& layout){
-    Layout next=layout;
+bool save(pt::Layout const& layout){
+    pt::Layout next=layout;
     if(file::writeStringSafe(savePath(),encode(next)).isErr())return false;
     library()=std::move(next);return true;
 }
@@ -72,7 +72,7 @@ public:
     void removeItem(size_t i){
         labels.at(i)->removeFromParentAndCleanup(true);labels.erase(labels.begin()+i);
     }
-    void showItems(Layout const& layout){
+    void showItems(pt::Layout const& layout){
         removeAllChildrenWithCleanup(true);labels.clear();
         labels.reserve(layout.items.size());
         for(auto const& item:layout.items)append(item);
@@ -147,7 +147,7 @@ public:
 };
 
 class Editor final:public CCLayer{
-    Layout draft;
+    pt::Layout draft;
     std::vector<Ref<CCNode>> hidden;
     PauseLayer* pauseLayer=nullptr;
     GLubyte opacity=0;
