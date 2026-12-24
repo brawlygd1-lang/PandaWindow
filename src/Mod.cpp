@@ -1,469 +1,353 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
+#include <Geode/ui/Label.hpp>
+#include <Geode/ui/TextInput.hpp>
+#include <Geode/ui/Popup.hpp>
+#include <Geode/ui/Button.hpp>
 #include <array>
 #include <chrono>
-#include <filesystem>
-#include <fstream>
-#include <future>
-#include <memory>
+#include <functional>
 #include <limits>
-#include <new>
-#include <unordered_set>
-#include <thread>
 #include "Layout.hpp"
 
 using namespace geode::prelude;
 namespace {
-using namespace piart;
-using Clock = std::chrono::steady_clock;
-struct Art {
-    Point pixels;
-    std::vector<Ref<CCTexture2D>> frames;
-    std::vector<int> ends;
-};
-using Asset = std::shared_ptr<Art>;
-struct LayerItem { Item item; Asset art; };
-using Layout = std::vector<LayerItem>;
-constexpr auto noSelection = std::numeric_limits<size_t>::max();
-Point assetSize(LayerItem const& item){return item.art?item.art->pixels:Point{1.f,1.f};}
-std::unordered_set<uint64_t> idsOf(Layout const& items){
-    std::unordered_set<uint64_t> ids;
-    ids.reserve(items.size());
-    for(auto const& entry:items) ids.insert(entry.item.id);
-    return ids;
-}
-
-Point screenSize() {
-    auto s=CCDirector::sharedDirector()->getWinSize();
-    return {s.width,s.height};
-}
+using namespace pt;
+using Clock=std::chrono::steady_clock;
+constexpr size_t none=std::numeric_limits<size_t>::max();
+Point screenSize(){auto s=CCDirector::sharedDirector()->getWinSize();return {s.width,s.height};}
 CCPoint cc(Point p){return {p.x,p.y};}
-auto layoutPath(){return Mod::get()->getSaveDir() / "layout.pi";}
-auto mediaPath(uint64_t id){
-    auto s=(Mod::get()->getSaveDir()/fmt::format("art-{}.pim",id)).string();
-    return std::filesystem::path(std::u8string(reinterpret_cast<char8_t const*>(s.data()),s.size()));
-}
-std::string readBytes(uint64_t id){
-    std::ifstream in(mediaPath(id),std::ios::binary|std::ios::ate);
-    if(!in) return {};
-    auto n=static_cast<std::streamoff>(in.tellg());
-    if(n<20 || n>static_cast<std::streamoff>(itemBytes+1024)) return {};
-    std::string bytes(size_t(n),'\0');
-    in.seekg(0);
-    if(!in.read(bytes.data(),n)) return {};
-    return bytes;
-}
-bool writeBytes(uint64_t id,Media const& m){
-    auto data=pack(m);
-    if(data.empty()) return false;
-    std::ofstream out(mediaPath(id),std::ios::binary|std::ios::trunc);
-    if(!out.write(data.data(),static_cast<std::streamsize>(data.size()))) return false;
-    out.close();
-    return out && readBytes(id)==data;
-}
-void eraseAsset(uint64_t id){
-    std::error_code ec;
-    std::filesystem::remove(mediaPath(id),ec);
-}
-Asset upload(Media const& media){
-    if(!media.valid()) return {};
-    auto art=std::make_shared<Art>();
-    art->pixels={float(media.width),float(media.height)};
-    art->frames.reserve(media.durations.size());
-    art->ends.reserve(media.durations.size());
-    int total=0;
-    size_t stride=size_t(media.width)*media.height*4;
-    for(size_t i=0;i<media.durations.size();++i){
-        auto* tex=new CCTexture2D();
-        if(!tex->initWithData(media.pixels.data()+stride*i,kCCTexture2DPixelFormat_RGBA8888,
-              media.width,media.height,{float(media.width),float(media.height)})){
-            tex->release();
-            return {};
-        }
-        art->frames.emplace_back(tex);
-        tex->release();
-        total+=media.durations[i];
-        art->ends.push_back(total);
-    }
-    return art;
-}
+ccColor3B tint(uint32_t rgb){return {GLubyte(rgb>>16),GLubyte(rgb>>8),GLubyte(rgb)};}
+auto savePath(){return Mod::get()->getSaveDir()/"text-layout.pt";}
 Layout& library(){
-    // Reuse textures for every level in this process. No game objects are cached.
-    static Layout items=[]{
-        Layout loaded;
-        auto data=file::readString(layoutPath());
-        if(data.isOk()){
-            for(auto item:decodeLayout(data.unwrap())){
-                Asset art;
-                try {
-                    art=upload(unpack(readBytes(item.id)));
-                } catch (std::bad_alloc const&) {
-                    // Preserve the layout even when a texture cannot fit in memory.
-                }
-                if(!art) log::warn("PandaImages: could not load image {}; preserving its saved layer",item.id);
-                loaded.push_back({item,std::move(art)});
-            }
-        }
-        return loaded;
+    static Layout saved=[]{
+        auto data=file::readString(savePath());
+        if(data.isOk())if(auto l=decode(data.unwrap()))return std::move(*l);
+        return Layout{};
     }();
-    return items;
+    return saved;
 }
-bool commit(Layout const& edited){
-    std::vector<Item> items;
-    for(auto const& entry:edited) items.push_back(entry.item);
-    auto kept=idsOf(edited);
-    Layout next=edited;
-    if(file::writeStringSafe(layoutPath(),encode(items)).isErr()) return false;
-    auto& previous=library();
-    for(auto const& a:previous) if(!kept.contains(a.item.id)) eraseAsset(a.item.id);
-    previous.swap(next);
-    return true;
+bool save(Layout const& layout){
+    Layout next=layout;
+    if(file::writeStringSafe(savePath(),encode(next)).isErr())return false;
+    library()=std::move(next);return true;
 }
 
-// A display-only node. It never registers as a touch, mouse or keyboard delegate.
-class Canvas final : public CCNode {
-    struct Movie { CCSprite* sprite; Asset art; size_t shown=0; };
-    std::vector<CCNode*> sprites;
-    std::vector<Movie> movies;
-    double elapsed=0;
+// Static game overlay. It has no scheduled update and no input delegate.
+class Canvas final:public CCNode{
+    std::vector<Label*> labels;
+    float lineHeight=30.f;
 public:
     static Canvas* make(){
-        auto* c=new Canvas();
-        if(!c->init()){delete c;return nullptr;}
-        c->autorelease();
-        return c;
+        auto* node=new Canvas;
+        if(!node->init()){delete node;return nullptr;}
+        auto* metric=Label::create("Ag","chatFont.fnt");
+        if(metric)node->lineHeight=std::max(1.f,metric->getContentSize().height);
+        node->autorelease();return node;
     }
-    void apply(size_t i,LayerItem const& a) {
-        auto rect=box(a.item,screenSize(),assetSize(a));
-        auto* s=sprites[i];
-        s->setPosition(cc(rect.center));
-        s->setScale(2.f*rect.half.x/std::max(.01f,s->getContentSize().width));
+    Box bounds(size_t i,Item const& item)const{
+        auto dim=labels.at(i)->getContentSize();
+        return box(item,screenSize(),{std::max(1.f,dim.width),std::max(1.f,dim.height)},lineHeight);
     }
-    void showItems(Layout const& items) {
-        unscheduleUpdate();
-        removeAllChildrenWithCleanup(true);
-        sprites.clear();movies.clear();elapsed=0;
-        for(auto const& a:items) appendItem(a);
+    void apply(size_t i,Item const& item){
+        auto* l=labels.at(i);
+        auto screen=screenSize();
+        l->setPosition({item.x*screen.x,item.y*screen.y});
+        l->setScale(screen.y*item.size/lineHeight);
+        l->setColor(tint(item.rgb));
     }
-    void appendItem(LayerItem const& a){
-        auto* sprite=a.art?CCSprite::createWithTexture(a.art->frames.front().data()):nullptr;
-        // A missing texture leaves its layer selectable and removable in the editor.
-        auto* node=sprite?static_cast<CCNode*>(sprite):CCNode::create();
-        node->setAnchorPoint({.5f,.5f});
-        addChild(node);
-        sprites.push_back(node);
-        apply(sprites.size()-1,a);
-        if(sprite && a.art->frames.size()>1){
-            bool first=movies.empty();
-            movies.push_back({sprite,a.art,0});
-            if(first) scheduleUpdate();
-        }
+    void append(Item const& item){
+        auto* l=Label::create(item.value,"chatFont.fnt");
+        l->setAnchorPoint({.5f,.5f});
+        l->setAlignment(Label::Alignment::Center);
+        l->setMaxWidth(lineHeight*25.f);
+        l->setBreakWords(true);
+        addChild(l);labels.push_back(l);
+        apply(labels.size()-1,item);
     }
-    void removeItem(size_t index){
-        auto* node=sprites.at(index);
-        std::erase_if(movies,[node](auto const& movie){return movie.sprite==node;});
-        if(movies.empty()) unscheduleUpdate();
-        sprites.erase(sprites.begin()+index);
-        node->removeFromParentAndCleanup(true);
+    void change(size_t i,Item const& item){
+        labels.at(i)->setText(item.value);apply(i,item);
     }
-    void update(float dt) override {
-        if(!isVisible() || !std::isfinite(dt) || dt<=0) return;
-        elapsed+=double(dt)*1000.;
-        for(auto& movie:movies){
-            auto const& ends=movie.art->ends;
-            int ms=int(std::fmod(elapsed,double(ends.back())));
-            auto idx=size_t(std::upper_bound(ends.begin(),ends.end(),ms)-ends.begin());
-            if(idx==movie.shown || idx>=ends.size()) continue;
-            movie.sprite->setTexture(movie.art->frames[idx].data());
-            movie.shown=idx;
-        }
+    void removeItem(size_t i){
+        labels.at(i)->removeFromParentAndCleanup(true);labels.erase(labels.begin()+i);
+    }
+    void showItems(Layout const& layout){
+        removeAllChildrenWithCleanup(true);labels.clear();
+        labels.reserve(layout.items.size());
+        for(auto const& item:layout.items)append(item);
     }
 };
-Canvas* getCanvas(PlayLayer* play){
-    if(!play) return nullptr;
-    return static_cast<Canvas*>(play->getChildByID("accessories"_spr));
+Canvas* canvasFor(PlayLayer* play){
+    if(!play)return nullptr;
+    return static_cast<Canvas*>(play->getChildByID("text-overlay"_spr));
 }
-class ImageEditor final : public CCLayer {
+
+struct TextValue {std::string text;uint32_t color;};
+class TextDialog final:public Popup{
+    TextInput* input=nullptr;
+    TextInput* hex=nullptr;
+    CCLabelBMFont* message=nullptr;
+    Label* sample=nullptr;
+    std::function<void(std::optional<TextValue>)> callback;
+    bool done=false;
+    void colorChanged(){
+        if(auto c=parseColor(hex->getString()))sample->setColor(tint(*c));
+    }
+    void complete(){
+        auto color=parseColor(hex->getString());
+        auto value=input->getString();
+        if(!validText(value)){message->setString("Escribe un texto (hasta 240 caracteres).");return;}
+        if(!color){message->setString("Usa seis digitos hex, por ejemplo FF5080.");return;}
+        input->unfocus();hex->unfocus();done=true;
+        if(callback)callback(TextValue{std::move(value),*color});
+        Popup::onClose(nullptr);
+    }
+public:
+    static TextDialog* make(Item const& initial,std::function<void(std::optional<TextValue>)> fn,bool adding){
+        auto* dialog=new TextDialog;
+        dialog->callback=std::move(fn);
+        if(!dialog->setup(initial,adding)){delete dialog;return nullptr;}
+        dialog->autorelease();return dialog;
+    }
+    bool setup(Item const& initial,bool adding){
+        constexpr float w=328,h=236;
+        if(!Popup::init(w,h))return false;
+        setTitle(adding?"Nuevo texto":"Editar texto");
+        input=TextInput::createMultiline({w-28,72},"Escribe tu texto","chatFont.fnt");
+        input->setMaxCharCount(240);input->setWrap(true);input->setFilter("");
+        input->setDisplayEmojis(false);input->setString(adding?"":initial.value);
+        input->setPosition({w*.5f,h-75});m_mainLayer->addChild(input);
+        auto colorCaption=CCLabelBMFont::create("Color HEX (#RRGGBB)","bigFont.fnt");
+        colorCaption->setScale(.34f);colorCaption->setPosition({89,111});m_mainLayer->addChild(colorCaption);
+        hex=TextInput::create(105,"FFFFFF","chatFont.fnt");
+        hex->setMaxCharCount(7);hex->setFilter("0123456789abcdefABCDEF#");
+        hex->setString(hexColor(initial.rgb));hex->setPosition({w-73,111});m_mainLayer->addChild(hex);
+        sample=Label::create("Aa","chatFont.fnt");
+        sample->setPosition({176,111});sample->setScale(.6f);m_mainLayer->addChild(sample);
+        hex->setCallback([this](auto const&){colorChanged();});colorChanged();
+        constexpr uint32_t colors[]={0xffffff,0x000000,0xff4343,0xff9633,0xffe657,0x53e56b,0x45d9ff,0x547dff,0xb46aff,0xff7bc5};
+        for(size_t i=0;i<std::size(colors);++i){
+            auto c=colors[i];auto rgb=tint(c);
+            auto* square=CCLayerColor::create({rgb.r,rgb.g,rgb.b,255},23,20);
+            auto* swatch=Button::createWithNode(square,[this,c](Button*){hex->setString(hexColor(c));colorChanged();});
+            swatch->setPosition({29.f+30.f*float(i),76.f});m_mainLayer->addChild(swatch,5);
+        }
+        message=CCLabelBMFont::create("Elige un color o escribe su codigo.","bigFont.fnt");
+        message->setScale(.30f);message->setPosition({w*.5f,48});m_mainLayer->addChild(message);
+        auto* ok=Button::createWithNode(ButtonSprite::create("Aplicar"),[this](Button*){complete();});
+        ok->setScale(.7f);ok->setPosition({w*.5f,22});m_mainLayer->addChild(ok,5);
+        return true;
+    }
+    void onClose(CCObject* sender)override{
+        if(input)input->unfocus();if(hex)hex->unfocus();
+        if(!done){done=true;if(callback)callback(std::nullopt);}
+        Popup::onClose(sender);
+    }
+};
+
+class Editor final:public CCLayer{
     Layout draft;
     std::vector<Ref<CCNode>> hidden;
-    std::vector<uint64_t> added;
     PauseLayer* pauseLayer=nullptr;
     GLubyte opacity=0;
     Canvas* preview=nullptr;
     CCDrawNode* border=nullptr;
     CCNode* toolbar=nullptr;
-    CCLabelBMFont* hint=nullptr;
-    CCLabelBMFont* number=nullptr;
-    CCLabelBMFont* lockText=nullptr;
+    CCLabelBMFont *hint=nullptr,*count=nullptr,*lockText=nullptr;
     Point screen{};
-    size_t selection=noSelection;
-    bool bottom=true, picking=false, closed=false;
-    std::future<Media> decoding;
+    size_t selected=none;
+    bool bottom=true,closed=false,modal=false;
     Clock::time_point confirmUntil{};
     CCTouch *first=nullptr,*second=nullptr,*buttonFinger=nullptr;
-    int action=-1;
+    int command=-1;
     Point a{},b{};
     Gesture gesture{};
-    struct Button {float start,end;};
-    std::array<Button,7> buttons{};
-    bool valid() const {return selection<draft.size();}
-    bool busy() const {return picking || decoding.valid();}
-    Box bounds(size_t i) const {return box(draft[i].item,screen,assetSize(draft[i]));}
+    struct Range{float start,end;};
+    std::array<Range,8> buttons{};
+    bool validSelection()const{return selected<draft.items.size();}
+    Box bounds(size_t i)const{return preview->bounds(i,draft.items[i]);}
     void text(std::string const& value){
-        hint->setString(value.c_str());
-        hint->setScale(std::min(.33f,(screen.x-24.f)/std::max(1.f,hint->getContentSize().width)));
+        hint->setString(value.c_str());hint->setScale(std::min(.33f,(screen.x-20.f)/std::max(1.f,hint->getContentSize().width)));
     }
-    void drawSelection(){
+    void selectionBorder(){
         border->clear();
-        if(!valid()) return;
-        auto rect=bounds(selection);
-        auto lo=rect.center-rect.half,hi=rect.center+rect.half;
-        bool locked=draft[selection].item.locked;
-        ccColor4F color=locked?ccColor4F{1.f,.73f,.31f,1.f}:ccColor4F{.26f,.97f,.81f,1.f};
+        if(!validSelection())return;
+        auto rect=bounds(selected);auto lo=rect.center-rect.half,hi=rect.center+rect.half;
+        ccColor4F color=draft.locked?ccColor4F{1.f,.73f,.31f,1.f}:ccColor4F{.26f,.97f,.81f,1.f};
         CCPoint p[]={{lo.x,lo.y},{hi.x,lo.y},{hi.x,hi.y},{lo.x,hi.y}};
-        for(int i=0;i<4;++i) border->drawSegment(p[i],p[(i+1)%4],.85f,color);
-        if(!locked) {
-            border->drawDot(p[1],6.5f,{.03f,.08f,.14f,1.f});
-            border->drawDot(p[1],4.8f,color);
-        }
+        for(int i=0;i<4;++i)border->drawSegment(p[i],p[(i+1)%4],.85f,color);
+        if(!draft.locked){border->drawDot(p[1],6.5f,{.03f,.08f,.14f,1.f});border->drawDot(p[1],4.8f,color);}
     }
     void refresh(){
-        drawSelection();
-        bool locked=valid() && draft[selection].item.locked;
-        lockText->setString(locked?"Liberar":"Congelar");
-        number->setString(fmt::format("Capa {}/{}",valid()?selection+1:0,draft.size()).c_str());
-        number->setScale(std::min(.43f,(buttons[1].end-buttons[1].start-10.f)/std::max(1.f,number->getContentSize().width)));
-        text(!valid()?"Toca + Imagen para empezar":!draft[selection].art?"Imagen no disponible. Se conserva en el guardado.":locked?"Todo congelado. Toca Liberar para editar.":
-             "Arrastra para mover. Pellizca o tira de la esquina para ajustar.");
+        selectionBorder();
+        lockText->setString(draft.locked?"Liberar":"Congelar");
+        count->setString(fmt::format("{}/{}",validSelection()?selected+1:0,draft.items.size()).c_str());
+        count->setScale(std::min(.43f,(buttons[1].end-buttons[1].start-6)/std::max(1.f,count->getContentSize().width)));
+        text(!validSelection()?"Toca + Texto para empezar":draft.locked?"Posiciones congeladas. Toca Liberar para mover.":
+            "Arrastra para mover. Pellizca o tira de la esquina. Editar cambia el texto y color.");
         confirmUntil={};
     }
-    void rebuild(){preview->showItems(draft);refresh();}
     void setupBar(){
         toolbar=CCNode::create();addChild(toolbar,5);
-        toolbar->addChild(CCLayerColor::create({10,18,32,241},screen.x,54.f));
-        auto addLabel=[&](char const* name,float x,float y,float width,ccColor3B color){
-            auto* l=CCLabelBMFont::create(name,"bigFont.fnt");
-            l->setScale(std::min(.43f,width/std::max(1.f,l->getContentSize().width)));
-            l->setPosition({x,y});l->setColor(color);toolbar->addChild(l,2);
-            return l;
-        };
-        constexpr char const* names[]={"+ Imagen","Capa 0/0","Congelar","Borrar","Mover barra","Cancelar","Guardar"};
-        constexpr float weights[]={.16f,.15f,.15f,.11f,.15f,.14f,.14f};
-        float x=4.f;
-        for(int i=0;i<7;++i) {
-            float w=(screen.x-8)*weights[i];
-            buttons[i]={x,x+w};
-            auto bg=CCLayerColor::create(i==6?ccColor4B{25,139,106,255}:ccColor4B{36,54,77,255},w-3,27);
-            bg->setPosition({x+1.5f,5.f});toolbar->addChild(bg);
-            auto* label=addLabel(names[i],x+w*.5f,18.5f,w-10.f,
-                i==3?ccColor3B{255,157,151}:i==0?ccColor3B{112,249,206}:ccColor3B{250,252,255});
-            if(i==1) number=label;
-            if(i==2) lockText=label;
+        toolbar->addChild(CCLayerColor::create({10,18,32,241},screen.x,54));
+        constexpr char const* names[]={"+ Texto","0/0","Editar","Congelar","Borrar","Mover barra","Cancelar","Guardar"};
+        constexpr float weights[]={.15f,.085f,.11f,.15f,.10f,.145f,.13f,.13f};
+        float x=4;
+        for(int i=0;i<8;++i){
+            float w=(screen.x-8)*weights[i];buttons[i]={x,x+w};
+            auto* bg=CCLayerColor::create(i==7?ccColor4B{25,139,106,255}:ccColor4B{36,54,77,255},w-3,27);
+            bg->setPosition({x+1.5f,5});toolbar->addChild(bg);
+            auto* label=CCLabelBMFont::create(names[i],"bigFont.fnt");
+            label->setScale(std::min(.43f,(w-6)/std::max(1.f,label->getContentSize().width)));
+            label->setPosition({x+w*.5f,18.5f});
+            if(i==4)label->setColor({255,157,151});
+            if(i==0)label->setColor({112,249,206});
+            toolbar->addChild(label,2);
+            if(i==1)count=label;if(i==3)lockText=label;
             x+=w;
         }
-        hint=addLabel("",screen.x*.5f,43.f,screen.x-24.f,{197,223,242});
+        hint=CCLabelBMFont::create("","bigFont.fnt");
+        hint->setPosition({screen.x*.5f,43.f});toolbar->addChild(hint,2);
     }
     void restore(){
-        if(closed) return;
+        if(closed)return;
         closed=true;
-        auto kept=idsOf(library());
-        for(auto id:added) if(!kept.contains(id)) eraseAsset(id);
-        for(auto& node:hidden) if(node->getParent()==pauseLayer) node->setVisible(true);
-        if(pauseLayer && getParent()==pauseLayer) pauseLayer->setOpacity(opacity);
-        if(auto* canvas=getCanvas(PlayLayer::get())) canvas->setVisible(true);
+        for(auto& n:hidden)if(n->getParent()==pauseLayer)n->setVisible(true);
+        if(pauseLayer && getParent()==pauseLayer)pauseLayer->setOpacity(opacity);
+        if(auto* canvas=canvasFor(PlayLayer::get()))canvas->setVisible(true);
     }
-    void finish(bool save){
-        if(save && busy()){text("Espera a que termine la importacion.");return;}
-        if(save && !commit(draft)){text("No se pudo guardar. Comprueba el espacio disponible.");return;}
-        if(auto* canvas=getCanvas(PlayLayer::get());canvas && save) canvas->showItems(library());
-        restore();
-        removeFromParentAndCleanup(true);
+    void finish(bool keep){
+        if(modal)return;
+        if(keep && !save(draft)){text("No se pudo guardar. Comprueba el espacio disponible.");return;}
+        if(auto* canvas=canvasFor(PlayLayer::get());canvas && keep)canvas->showItems(library());
+        restore();removeFromParentAndCleanup(true);
     }
-    void pick(){
-        picking=true;
-        file::FilePickOptions opts;
-        opts.filters.push_back({"Imagenes y videos",{"*.png","*.jpg","*.jpeg","*.bmp","*.tga","*.gif","*.mp4","*.m4v","*.mov"}});
-        Ref<ImageEditor> self=this;
-        async::spawn(file::pick(file::PickMode::OpenFile,std::move(opts)),[self](file::PickResult result){
-            if(self->closed || !self->getParent()) return;
-            self->picking=false;
-            if(result.isErr()){self->text("Error al abrir el selector.");return;}
-            auto path=result.unwrap();
-            if(!path){self->refresh();return;}
-            self->text("Preparando archivo...");
-            std::promise<Media> work;
-            self->decoding=work.get_future();
-            std::thread([promise=std::move(work),name=path->string()]() mutable {
-                try {promise.set_value(readMedia(name));}
-                catch (std::bad_alloc const&) {promise.set_value(Media::fail("Memoria insuficiente para este archivo."));}
-                catch (std::exception const&) {promise.set_value(Media::fail("No se pudo preparar el archivo."));}
-            }).detach();
-            self->scheduleUpdate();
-        });
+    void edit(bool adding){
+        if(modal || (!adding && !validSelection()))return;
+        Item initial=adding?Item{}:draft.items[selected];
+        size_t index=selected;
+        modal=true;setTouchEnabled(false);setKeypadEnabled(false);
+        Ref<Editor> self=this;
+        auto* popup=TextDialog::make(initial,[self,adding,index](std::optional<TextValue> value){
+            if(self->closed || !self->getParent())return;
+            self->modal=false;self->setTouchEnabled(true);self->setKeypadEnabled(true);
+            if(value){
+                if(adding){
+                    Item item;item.value=std::move(value->text);item.rgb=value->color;
+                    self->draft.items.push_back(std::move(item));
+                    self->selected=self->draft.items.size()-1;
+                    self->preview->append(self->draft.items.back());
+                }else if(index<self->draft.items.size()){
+                    auto& item=self->draft.items[index];item.value=std::move(value->text);item.rgb=value->color;
+                    self->preview->change(index,item);self->selected=index;
+                }
+            }
+            self->refresh();
+        },adding);
+        if(popup)popup->show();else{modal=false;setTouchEnabled(true);setKeypadEnabled(true);text("No se pudo abrir el editor.");}
     }
     void click(int i){
-        if(i==5){finish(false);return;}
-        if(busy()) return;
-        if(i==6){finish(true);return;}
-        if(i==4){bottom=!bottom;toolbar->setPositionY(bottom?0.f:screen.y-54.f);return;}
-        if(i==0){pick();return;}
-        if(!valid()) return;
-        if(i==1) selection=(selection+1)%draft.size();
-        if(i==2) lockAll(draft,!draft.front().item.locked);
-        if(i==3){
-            if(Clock::now()>confirmUntil){
-                confirmUntil=Clock::now()+std::chrono::seconds(3);
-                text("Toca Borrar otra vez para quitar esta imagen.");return;
-            }
-            preview->removeItem(selection);
-            draft.erase(draft.begin()+selection);
-            selection=draft.empty()?noSelection:draft.size()-1;
-            refresh();return;
+        if(i==0){edit(true);return;}
+        if(i==6){finish(false);return;}
+        if(i==7){finish(true);return;}
+        if(i==5){bottom=!bottom;toolbar->setPositionY(bottom?0.f:screen.y-54.f);return;}
+        if(i==1){if(!draft.items.empty())selected=validSelection()?(selected+1)%draft.items.size():0;refresh();return;}
+        if(i==3){draft.locked=!draft.locked;refresh();return;}
+        if(!validSelection())return;
+        if(i==2){edit(false);return;}
+        if(i==4){
+            if(Clock::now()>confirmUntil){confirmUntil=Clock::now()+std::chrono::seconds(3);text("Toca Borrar otra vez para quitar este texto.");return;}
+            preview->removeItem(selected);draft.items.erase(draft.items.begin()+selected);
+            selected=draft.items.empty()?none:draft.items.size()-1;
         }
         refresh();
     }
-    int buttonAt(Point p) const {
+    Point local(CCTouch* t){auto p=convertToNodeSpace(t->getLocation());return {p.x,p.y};}
+    int buttonAt(Point p)const{
         float y=p.y-toolbar->getPositionY();
-        if(y<0 || y>36) return -1;
-        for(int i=0;i<7;++i) if(p.x>=buttons[i].start && p.x<buttons[i].end) return i;
+        if(y<0 || y>36)return -1;
+        for(int i=0;i<8;++i)if(p.x>=buttons[i].start && p.x<buttons[i].end)return i;
         return -1;
     }
-    Point local(CCTouch* touch){
-        auto p=convertToNodeSpace(touch->getLocation());return {p.x,p.y};
-    }
-    void endTouch(CCTouch* t,bool cancel){
+    void end(CCTouch* t,bool cancel){
         if(t==buttonFinger){
-            buttonFinger=nullptr;
-            int op=action;action=-1;
-            if(!cancel && op>=0 && buttonAt(local(t))==op) click(op);
+            buttonFinger=nullptr;int op=command;command=-1;
+            if(!cancel && op>=0 && buttonAt(local(t))==op)click(op);
             return;
         }
         if(t==first){first=second;second=nullptr;a=b;}
-        else if(t==second) second=nullptr;
-        else return;
-        if(first && valid()) gesture={draft[selection].item,a,{},false};
+        else if(t==second)second=nullptr;else return;
+        if(first && validSelection())gesture={draft.items[selected],a,{},false};
     }
 public:
     static void open(PauseLayer* pause){
-        if(pause->getChildByID("editor"_spr)) return;
-        auto* dialog=new ImageEditor;
-        if(!dialog->init()){delete dialog;return;}
-        dialog->autorelease();
-        dialog->setID("editor"_spr);
-        dialog->setup(pause);
-        pause->addChild(dialog,9999);
+        if(pause->getChildByID("text-editor"_spr))return;
+        auto* node=new Editor;
+        if(!node->init()){delete node;return;}
+        node->autorelease();node->setID("text-editor"_spr);node->setup(pause);pause->addChild(node,9999);
     }
     void setup(PauseLayer* pause){
-        pauseLayer=pause;opacity=pause->getOpacity();
-        screen=screenSize();
-        for(auto* node:CCArrayExt<CCNode*>(pause->getChildren())){
-            if(node->isVisible()){hidden.emplace_back(node);node->setVisible(false);}
-        }
+        pauseLayer=pause;opacity=pause->getOpacity();screen=screenSize();
+        for(auto* node:CCArrayExt<CCNode*>(pause->getChildren()))if(node->isVisible()){hidden.emplace_back(node);node->setVisible(false);}
         pause->setOpacity(0);
-        if(auto* canvas=getCanvas(PlayLayer::get())) canvas->setVisible(false);
-        draft=library();
-        if(!draft.empty()) lockAll(draft,draft.front().item.locked);
-        selection=draft.empty()?noSelection:draft.size()-1;
-        preview=Canvas::make();addChild(preview);
-        border=CCDrawNode::create();addChild(border,2);
-        setupBar();rebuild();
-        setTouchEnabled(true);
-        setKeypadEnabled(true);
+        if(auto* canvas=canvasFor(PlayLayer::get()))canvas->setVisible(false);
+        draft=library();selected=draft.items.empty()?none:draft.items.size()-1;
+        preview=Canvas::make();addChild(preview);preview->showItems(draft);
+        border=CCDrawNode::create();addChild(border,2);setupBar();refresh();
+        setTouchEnabled(true);setKeypadEnabled(true);
     }
-    void onExit() override {restore();CCLayer::onExit();}
-    void keyBackClicked() override {finish(false);}
-    void registerWithTouchDispatcher() override {
+    void onExit()override{restore();CCLayer::onExit();}
+    void keyBackClicked()override{if(!modal)finish(false);}
+    void registerWithTouchDispatcher()override{
         CCDirector::sharedDirector()->getTouchDispatcher()->addTargetedDelegate(this,-1000000,true);
     }
-    bool ccTouchBegan(CCTouch* t,CCEvent*) override {
+    bool ccTouchBegan(CCTouch* t,CCEvent*)override{
+        if(modal)return false;
         auto p=local(t);
-        if(buttonFinger || second) return true;
-        if(first) {
-            if(valid() && !draft[selection].item.locked) {
-                second=t;b=p;gesture={draft[selection].item,a,b,false};
-            }
+        if(buttonFinger || second)return true;
+        if(first){
+            if(validSelection() && !draft.locked){second=t;b=p;gesture={draft.items[selected],a,b,false};}
             return true;
         }
-        if(p.y>=toolbar->getPositionY() && p.y<=toolbar->getPositionY()+54){
-            buttonFinger=t;action=buttonAt(p);return true;
-        }
-        if(busy()) return true;
-        bool corner=valid() && !draft[selection].item.locked && distance(p,bounds(selection).grip())<12.f;
-        if(!corner && !(valid() && bounds(selection).hit(p))){
-            size_t chosen=noSelection;
-            for(size_t i=draft.size();i>0;--i)
-                if(bounds(i-1).hit(p)){chosen=i-1;break;}
-            if(chosen==noSelection) return true;
-            selection=chosen;
+        if(p.y>=toolbar->getPositionY() && p.y<=toolbar->getPositionY()+54){buttonFinger=t;command=buttonAt(p);return true;}
+        bool corner=validSelection() && !draft.locked && distance(p,bounds(selected).grip())<12.f;
+        if(!corner && !(validSelection() && bounds(selected).hit(p))){
+            size_t chosen=none;
+            for(size_t i=draft.items.size();i>0;--i)if(bounds(i-1).hit(p)){chosen=i-1;break;}
+            if(chosen==none)return true;
+            selected=chosen;
         }
         refresh();
-        if(draft[selection].item.locked) return true;
-        first=t;a=p;
-        gesture={draft[selection].item,a,{},corner};
-        return true;
+        if(!validSelection() || draft.locked)return true;
+        first=t;a=p;gesture={draft.items[selected],a,{},corner};return true;
     }
-    void ccTouchMoved(CCTouch* t,CCEvent*) override {
-        if(!valid() || !first) return;
-        if(t==first) a=local(t);
-        else if(t==second) b=local(t);
-        else return;
-        auto& item=draft[selection];
-        if(second) gesture.pinch(item.item,screen,a,b);
-        else gesture.drag(item.item,screen,a);
-        preview->apply(selection,item);drawSelection();
+    void ccTouchMoved(CCTouch* t,CCEvent*)override{
+        if(!validSelection() || !first || modal || draft.locked)return;
+        if(t==first)a=local(t);else if(t==second)b=local(t);else return;
+        auto& item=draft.items[selected];if(second)gesture.pinch(item,screen,a,b);else gesture.drag(item,screen,a);
+        preview->apply(selected,item);selectionBorder();
     }
-    void ccTouchEnded(CCTouch* t,CCEvent*) override {endTouch(t,false);}
-    void ccTouchCancelled(CCTouch* t,CCEvent*) override {endTouch(t,true);}
-    void update(float) override {
-        if(!decoding.valid() || decoding.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
-        unscheduleUpdate();
-        auto media=decoding.get();
-        if(!media.valid()){text(media.error.empty()?"Imagen incompatible.":media.error);return;}
-        Asset art;
-        try {art=upload(media);}
-        catch (std::bad_alloc const&) {text("Memoria insuficiente para cargar esta imagen.");return;}
-        if(!art){text("El dispositivo no pudo cargar la textura.");return;}
-        uint64_t id=static_cast<uint64_t>(Clock::now().time_since_epoch().count())|1;
-        std::error_code ec;
-        while(std::filesystem::exists(mediaPath(id),ec)) ++id;
-        if(ec || !writeBytes(id,media)){if(!ec)eraseAsset(id);text("No se pudo guardar la imagen.");return;}
-        added.push_back(id);
-        Item entry{id};
-        entry.locked=!draft.empty() && draft.front().item.locked;
-        draft.push_back({entry,art});
-        selection=draft.size()-1;
-        preview->appendItem(draft.back());
-        refresh();
-    }
+    void ccTouchEnded(CCTouch* t,CCEvent*)override{end(t,false);}
+    void ccTouchCancelled(CCTouch* t,CCEvent*)override{end(t,true);}
 };
 }
-
-class $modify(PandaImagesPlay,PlayLayer){
+class $modify(PandaTextPlay,PlayLayer){
     bool init(GJGameLevel* level,bool dontCreateObjects){
-        if(!PlayLayer::init(level,dontCreateObjects)) return false;
-        if(auto* canvas=Canvas::make()){
-            canvas->setID("accessories"_spr);
-            canvas->showItems(library());
-            addChild(canvas,95);
-        }
+        if(!PlayLayer::init(level,dontCreateObjects))return false;
+        if(auto* canvas=Canvas::make()){canvas->setID("text-overlay"_spr);canvas->showItems(library());addChild(canvas,96);}
         return true;
     }
 };
-class $modify(PandaImagesPause,PauseLayer){
+class $modify(PandaTextPause,PauseLayer){
     void customSetup(){
-        PauseLayer::customSetup();
-        if(!PlayLayer::get()) return;
-        auto* menu=CCMenu::create();
-        menu->setID("pause-menu"_spr);
-        menu->setPosition({0.f,0.f});
-        auto* face=ButtonSprite::create("PandaImages");
-        auto* item=CCMenuItemSpriteExtra::create(face,this,menu_selector(PandaImagesPause::openImages));
+        PauseLayer::customSetup();if(!PlayLayer::get())return;
+        auto* menu=CCMenu::create();menu->setID("text-pause-menu"_spr);menu->setPosition({0.f,0.f});
+        auto* face=ButtonSprite::create("PandaText");
+        auto* item=CCMenuItemSpriteExtra::create(face,this,menu_selector(PandaTextPause::openText));
         item->m_baseScale=std::min(.57f,96.f/std::max(1.f,face->getContentSize().width));
-        item->setScale(item->m_baseScale);
-        item->setPosition({screenSize().x-66.f,54.f});
-        menu->addChild(item);
-        addChild(menu,110);
+        item->setScale(item->m_baseScale);item->setPosition({screenSize().x-66.f,85.f});
+        menu->addChild(item);addChild(menu,111);
     }
-    void openImages(CCObject*){if(PlayLayer::get()) ImageEditor::open(this);}
+    void openText(CCObject*){if(PlayLayer::get())Editor::open(this);}
 };

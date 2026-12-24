@@ -1,4 +1,4 @@
-name: Build PandaImages
+name: Build PandaText
 
 on:
   push:
@@ -9,12 +9,12 @@ permissions:
 
 jobs:
   timing:
-    name: Check image layout
+    name: Check text layout
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
       - run: |
-          g++ -std=c++23 -Wall -Wextra -Werror -pedantic tests/timing.cpp src/Decode.cpp -Ivendor -o timing-test
+          g++ -std=c++23 -Wall -Wextra -Werror -pedantic tests/layout.cpp -o timing-test
           ./timing-test
 
   mod:
@@ -41,6 +41,6 @@ jobs:
           bindings-ref: 6a18740ca02332f6a2424fb14b8db39060717cb0
       - uses: actions/upload-artifact@v6
         with:
-          name: PandaImages-${{ matrix.target }}
+          name: PandaText-${{ matrix.target }}
           path: ${{ steps.build.outputs.build-output }}/*.geode
           if-no-files-found: error

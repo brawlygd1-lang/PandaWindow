@@ -1,49 +1,24 @@
-# PandaImages
+# PandaText 1.0.0
 
-PandaImages 1.1.0  |  Geode 6.1.0  |  Geometry Dash 2.2091
+Compatible con Geode 6.1.0 y Geometry Dash 2.2091 en Android64 y Windows.
 
-INSTALAR
-Extrae la carpeta Android64 para el celular o Win64 para Windows.
-En Geode, abre Ajustes > Install From File. Elige el archivo .geode
-de tu plataforma y reinicia el juego. PandaImages es independiente
-de PandaWindow y tiene su propio botón en la pausa.
+Entra a un nivel, pausa y pulsa PandaText (sobre los botones de PandaImages
+y PandaWindow). Pulsa + Texto para escribir. Puedes utilizar varias líneas
+y elegir un color de la paleta o introducir un código hexadecimal RGB.
+Luego arrastra el texto, pellizca con dos dedos o arrastra el punto de
+la esquina inferior derecha (también funciona con el ratón).
 
-EDITAR
-1. En cualquier nivel abre la pausa y toca PandaImages.
-2. Toca + Imagen para elegir un archivo local.
-3. Arrastra con un dedo o con el mouse. Para escalar, pellizca con dos
-   dedos o arrastra el punto de la esquina inferior derecha.
-4. Toca Capa para recorrer imágenes superpuestas. Congelar bloquea
-   todas las imágenes a la vez. Liberar permite volver a moverlas.
-   Mover barra alterna el borde en que aparecen los controles.
-5. Toca Guardar. La distribución se usa en todos los niveles de este
-   dispositivo. Cancelar descarta los cambios. Para quitar una imagen,
-   pulsa Borrar dos veces y luego Guardar. Se conserva el archivo original.
+Capa cambia el texto seleccionado. Editar permite modificar contenido y color.
+Congelar bloquea el movimiento y tamaño de todos los cuadros. Mover barra
+alterna entre los bordes superior e inferior. Borrar requiere dos pulsaciones.
+Guardar aplica el diseño a todos los niveles de este dispositivo; Cancelar
+descarta únicamente los cambios de esta sesión de edición.
 
-DURANTE EL JUEGO
-Las imágenes se quedan en su lugar, incluso si no usaste Congelar.
-Los toques sobre ellas pasan al juego. Las animaciones se repiten sin audio.
-El guardado es local en cada dispositivo. No hay sincronización por la nube.
+Los textos son overlays estáticos y nunca registran input durante el juego.
+Son compatibles con el mismo esquema de pausa de PandaImages y PandaWindow.
+El guardado es local, sin sincronización por la nube.
+Cada cuadro admite hasta 240 caracteres (1024 bytes UTF-8).
+La fuente de texto es la fuente chatFont de Geode/GD, por lo que su apariencia
+y los glifos disponibles pueden variar con el texture pack.
 
-ARCHIVOS
-PNG, JPG/JPEG, BMP, TGA y GIF. MP4, M4V y MOV de hasta 3 segundos si el
-sistema puede decodificarlos. Prueba H.264 en MP4 para video. En Android
-la importación de videos requiere Android 8.1 o posterior.
-Sin límite fijo de elementos ni de memoria total impuesto por el mod.
-La capacidad real depende de la memoria, GPU y espacio del dispositivo.
-Archivo de origen de hasta 32 MiB. Las imágenes
-estáticas se ajustan a 1536 px de lado mayor y las animaciones a 240 px
-y hasta 20 fps. Las animaciones largas o pesadas pueden exceder el límite
-de 16 MiB por elemento de píxeles preparados.
-Las imágenes que no puedan cargarse conservan su lugar en el guardado.
-Las imágenes muy grandes se deben reducir antes de importarlas.
-Para reducir la carga, usa imágenes fijas o animaciones pequeñas.
-
-CÓDIGO
-https://github.com/brawlygd1-lang/PandaWindow/tree/panda-images
-La rama panda-images se compila con GitHub Actions.
-
-
-## Compilar
-
-GitHub Actions genera Android64 y Win64. El SDK de Geode y la revisión de bindings se fijan en el workflow. Para compilar localmente configura GEODE_SDK para la plataforma elegida. El código incluye stb_image 2.34 (nothings/stb, revisión 21866938dc8288aec83f31bb02e655a0d3847cd7). Su licencia se encuentra en vendor/stb_image.h.
+El workflow de GitHub Actions compila Android64 y Win64.

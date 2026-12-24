@@ -1,9 +1,9 @@
 {
   "geode": "6.1.0",
   "gd": {"android": "2.2091", "win": "2.2091"},
-  "id": "lukas.panda-images",
-  "name": "PandaImages",
-  "version": "v1.1.0",
+  "id": "lukas.panda-text",
+  "name": "PandaText",
+  "version": "v1.0.0",
   "developer": "Lukas",
-  "description": "Add images and silent animations to every level. Edit your layout from the pause menu."
+  "description": "Add customizable text overlays to every level, without capturing gameplay input."
 }
