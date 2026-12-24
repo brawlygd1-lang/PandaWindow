@@ -1,6 +1,6 @@
 # PandaImages
 
-PandaImages 1.1.0  |  Geode 6.1.0  |  Geometry Dash 2.2091
+PandaImages 1.2.0  |  Geode 6.1.0  |  Geometry Dash 2.2091
 
 INSTALAR
 Extrae la carpeta Android64 para el celular o Win64 para Windows.
@@ -26,7 +26,7 @@ Los toques sobre ellas pasan al juego. Las animaciones se repiten sin audio.
 El guardado es local en cada dispositivo. No hay sincronización por la nube.
 
 ARCHIVOS
-PNG, JPG/JPEG, BMP, TGA y GIF. MP4, M4V y MOV de hasta 3 segundos si el
+PNG, JPG/JPEG, BMP, TGA y GIF de hasta 6 segundos. MP4, M4V y MOV de hasta 6 segundos si el
 sistema puede decodificarlos. Prueba H.264 en MP4 para video. En Android
 la importación de videos requiere Android 8.1 o posterior.
 Sin límite fijo de elementos ni de memoria total impuesto por el mod.
@@ -34,7 +34,7 @@ La capacidad real depende de la memoria, GPU y espacio del dispositivo.
 Archivo de origen de hasta 32 MiB. Las imágenes
 estáticas se ajustan a 1536 px de lado mayor y las animaciones a 240 px
 y hasta 20 fps. Las animaciones largas o pesadas pueden exceder el límite
-de 16 MiB por elemento de píxeles preparados.
+de 32 MiB por elemento de píxeles preparados.
 Las imágenes que no puedan cargarse conservan su lugar en el guardado.
 Las imágenes muy grandes se deben reducir antes de importarlas.
 Para reducir la carga, usa imágenes fijas o animaciones pequeñas.

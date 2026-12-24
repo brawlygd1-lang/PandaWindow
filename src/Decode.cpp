@@ -55,7 +55,8 @@ static Media gif(std::vector<uint8_t> const& bytes,int w,int h) {
         if(!row || g.w!=w || g.h!=h) return Media::fail("GIF incompleto o incompatible.");
         if(frame>=600 || int64_t(frame+1)*w*h>220000000)
             return Media::fail("GIF muy grande. Reduce su resolucion o duracion.");
-        int delay=g.delay<20 ? 100 : g.delay;
+        int delay=g.delay>0 ? g.delay : 100;
+        if(delay>maxAnimationMs-elapsed) return Media::fail("El GIF debe durar 6 segundos o menos.");
         if(elapsed>=next) {
             if(!append(m,row,w,h,delay)) return Media::fail("GIF muy largo. Recortalo o reduce su tamano.");
             next=elapsed+50;
@@ -95,7 +96,7 @@ Media readMedia(std::string const& path) {
     if(!f.read(reinterpret_cast<char*>(bytes.data()),length)) return Media::fail("Error al leer el archivo.");
     int w=0,h=0,c=0;
     if(!stbi_info_from_memory(bytes.data(),int(length),&w,&h,&c) || w<1 || h<1)
-        return Media::fail("Usa PNG, JPG, BMP, TGA, GIF o MP4 de hasta 3 s.");
+        return Media::fail("Usa PNG, JPG, BMP, TGA, GIF o MP4 de hasta 6 s.");
     bool animated=std::memcmp(bytes.data(),"GIF8",4)==0;
     if(int64_t(w)*h>(animated?4200000:16800000) || w>8192 || h>8192)
         return Media::fail("Resolucion demasiado alta. Reduce la imagen.");

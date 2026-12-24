@@ -19,7 +19,7 @@
 namespace piart {
 namespace {
 Media unsupported() { return Media::fail("Video incompatible. Prueba MP4 H.264 o GIF."); }
-Media tooLong() { return Media::fail("El video debe durar 3 segundos o menos."); }
+Media tooLong() { return Media::fail("El video debe durar 6 segundos o menos."); }
 bool dimensionsOK(int w,int h){
     return w>0 && h>0 && w<=4096 && h<=4096 && int64_t(w)*h<=9000000;
 }
@@ -93,7 +93,7 @@ Media video(std::string const& path) {
         return value<=0 ? 0 : int(std::min(value,1000000LL));
     };
     int duration=get(9),width=get(18),height=get(19);
-    if(duration>3000) return tooLong();
+    if(duration>maxAnimationMs) return tooLong();
     if(!duration || !dimensionsOK(width,height)) return unsupported();
     auto fetch=e->GetMethodID(cls,"getScaledFrameAtTime","(JIII)Landroid/graphics/Bitmap;");
     if(j.failed() || !fetch) return Media::fail("Para este video usa Android 8.1 o posterior.");
@@ -156,7 +156,7 @@ Media video(std::string const& path){
     if(FAILED(src->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE,MF_PD_DURATION,&info))) return unsupported();
     auto ticks=info.vt==VT_UI8?info.uhVal.QuadPart:0;
     PropVariantClear(&info);
-    if(ticks>30000000) return tooLong();
+    if(ticks>uint64_t(maxAnimationMs)*10000) return tooLong();
     if(!ticks) return unsupported();
     int duration=int((ticks+9999)/10000);
     ComPtr<IMFMediaType> type;
@@ -174,7 +174,7 @@ Media video(std::string const& path){
     if(std::abs(int64_t(stride))<int64_t(w)*4 || std::abs(int64_t(stride))>65536) return unsupported();
     Media m;videoSize(m,int(w),int(h));
     int last=-50;
-    for(int i=0;i<1000;++i){
+    for(int i=0;i<2000;++i){
         DWORD flags=0; LONGLONG time=0;
         ComPtr<IMFSample> sample;
         if(FAILED(src->ReadSample(stream,0,nullptr,&flags,&time,&sample)) ||

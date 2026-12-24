@@ -11,7 +11,8 @@
 
 namespace piart {
 constexpr size_t MiB = 1024u * 1024u;
-constexpr size_t itemBytes = 16 * MiB;
+constexpr size_t itemBytes = 32 * MiB;
+constexpr int maxAnimationMs = 6000;
 constexpr int maxFrames = 240;
 struct Point { float x=0,y=0; };
 inline Point operator+(Point a,Point b) { return {a.x+b.x,a.y+b.y}; }
