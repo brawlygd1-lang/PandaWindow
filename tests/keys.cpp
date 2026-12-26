@@ -39,5 +39,38 @@ int main() {
     assert(cycle(4, 2, -1) == 1);
     assert(cycle(4, 99, 1) == 1);
     assert(cycle(0, 1, 1) == 0);
+    // Regression: pause (with held jump), resume, pause-restart, scene
+    // transition, and re-entry must not permanently disable any action.
+    KeyState lifecycle;
+    bool inScene = true, paused = false;
+    auto input = [&](int key, Phase phase, Action action) {
+        bool active = allowsInput(true, inScene, true, paused, false);
+        if (!active) lifecycle.cancel();
+        return lifecycle.event(key, phase, active ? action : Action::None);
+    };
+    assert(input(42, Phase::Press, Action::Jump).jumpDown);
+    paused = true;
+    assert(lifecycle.cancel());
+    assert(!input(42, Phase::Repeat, Action::Jump).jumpDown);
+    assert(!input(42, Phase::Release, Action::Jump).jumpUp);
+    assert(!input(43, Phase::Press, Action::Next).consume);
+    paused = false;  // resume
+    assert(input(42, Phase::Press, Action::Jump).jumpDown);
+    assert(input(42, Phase::Release, Action::Jump).jumpUp);
+    assert(input(43, Phase::Press, Action::Next).switchBy == 1);
+    assert(input(43, Phase::Release, Action::Next).consume);
+    paused = true;
+    lifecycle.cancel();
+    inScene = false;  // transition during pause -> restart
+    assert(!input(44, Phase::Press, Action::Previous).consume);
+    paused = false;
+    inScene = true;
+    assert(input(44, Phase::Press, Action::Previous).switchBy == -1);
+    assert(input(44, Phase::Release, Action::Previous).consume);
+    assert(input(42, Phase::Press, Action::Jump).jumpDown);
+    assert(input(42, Phase::Release, Action::Jump).jumpUp);
+    assert(!allowsInput(false, true, true, false, false));
+    assert(!allowsInput(true, true, false, false, false));
+    assert(!allowsInput(true, true, true, false, true));
     std::cout << "All PandaKeys state tests passed\n";
 }

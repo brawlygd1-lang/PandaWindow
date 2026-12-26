@@ -1,4 +1,4 @@
-# PandaKeys v1.0.0
+# PandaKeys v1.0.1
 
 Mini mod independiente de Lukas para Geometry Dash 2.2091 / Geode 6.1.0, Android ARM64 y Windows x64.
 
@@ -12,6 +12,11 @@ Mini mod independiente de Lukas para Geometry Dash 2.2091 / Geode 6.1.0, Android
 7. Evita asignar la misma tecla a varias acciones. Si coincide, se prioriza el salto, luego siguiente y por último anterior. Los atajos solo actúan durante el juego. Las teclas que Android reserva para el sistema pueden no llegar al juego.
 
 Sin hilos de fondo, polling ni tareas por frame. Usa eventos de teclado de Geode y la cola de input nativa con timestamp. Se ignora la repetición del teclado y se cancela el salto del mod al morir, pausar, reiniciar o salir. Se admite más de una tecla para saltar.
+
+## v1.0.1
+- Recupera las tres teclas después de reanudar o reiniciar desde pausa.
+- El estado del teclado se calcula desde el nivel actual y no desde una referencia registrada únicamente al entrar al nivel.
+- Conserva los ajustes de teclas existentes y cancela pulsaciones retenidas durante las transiciones.
 
 ## Compilar
 GitHub Actions compila Android64 y Win64 por separado, con SDK y bindings fijados.

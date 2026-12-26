@@ -50,6 +50,13 @@ public:
     }
 };
 
+// Gameplay eligibility is evaluated from the current live level for every
+// event. Nothing cached at init/onExit can prevent a later resume or restart.
+constexpr bool allowsInput(bool enabled, bool inScene, bool ready,
+                           bool paused, bool finished) {
+    return enabled && inScene && ready && !paused && !finished;
+}
+
 // Positions include the natural start (index 0). An unknown active position
 // is treated as the natural start. No externally supplied index is trusted.
 inline std::size_t cycle(std::size_t count, std::size_t current, int direction) {
