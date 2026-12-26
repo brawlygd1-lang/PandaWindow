@@ -1,2 +1,2 @@
-build/
-*.geode
+/build/
+/keys-test

@@ -1,25 +1,15 @@
-name: Build PandaText
-
-on:
-  push:
-  workflow_dispatch:
-
+name: Build PandaKeys
+on: [push, workflow_dispatch]
 permissions:
   contents: read
-
 jobs:
-  timing:
-    name: Check text layout
+  checks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - run: |
-          g++ -std=c++23 -Wall -Wextra -Werror -pedantic tests/layout.cpp -o timing-test
-          ./timing-test
-
+      - run: g++ -std=c++23 -Wall -Wextra -Werror -pedantic tests/keys.cpp -o keys-test && ./keys-test
   mod:
-    name: Build ${{ matrix.target }}
-    needs: timing
+    needs: checks
     strategy:
       fail-fast: false
       matrix:
@@ -41,6 +31,6 @@ jobs:
           bindings-ref: 6a18740ca02332f6a2424fb14b8db39060717cb0
       - uses: actions/upload-artifact@v6
         with:
-          name: PandaText-${{ matrix.target }}
+          name: PandaKeys-${{ matrix.target }}
           path: ${{ steps.build.outputs.build-output }}/*.geode
           if-no-files-found: error
