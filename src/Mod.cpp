@@ -34,7 +34,7 @@ void plate(CCNode* p,float x,float y,float w,float h,unsigned c,float r=7,float 
  auto d=CCDrawNode::create();CCPoint v[24];r=std::min({r,w*.48f,h*.48f});
  for(int j=0;j<4;j++)for(int k=0;k<6;k++){
   float theta=(j+k*.2f)*1.57079633f;
-  v[j*6+k]={x+((j==0||j==3)?1.f:-1.f)*(w/2-r)+r*std::cos(theta),
+  v[j*6+k]=CCPoint{x+((j==0||j==3)?1.f:-1.f)*(w/2-r)+r*std::cos(theta),
             y+(j<2?1.f:-1.f)*(h/2-r)+r*std::sin(theta)};
  }
  d->drawPolygon(v,24,rgba(c,a),0,rgba(c,0));p->addChild(d,-1);
