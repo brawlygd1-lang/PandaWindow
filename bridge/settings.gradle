@@ -1,2 +1,3 @@
 pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
 rootProject.name = 'PandaLink'
+dependencyResolutionManagement { repositories { google(); mavenCentral() } }

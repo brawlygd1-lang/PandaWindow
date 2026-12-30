@@ -23,7 +23,7 @@ jobs:
           cp logo.png bridge/src/main/res/drawable/panda.png
           gradle -p bridge assembleDebug
           cp bridge/build/outputs/apk/debug/*.apk downloads/PandaLink.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify downloads/PandaLink.apk
+          $(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1) verify downloads/PandaLink.apk
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add downloads/PandaLink.apk

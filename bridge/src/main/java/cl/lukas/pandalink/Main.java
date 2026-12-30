@@ -44,7 +44,7 @@ public class Main extends Activity {
   button(box,"Buscar sensores Bluetooth",mint,v->search());
   list=new LinearLayout(this);list.setOrientation(1);box.addView(list);
   label("Si tu pulsera no aparece, activa su modo de transmisión de pulso o vincúlala desde Bluetooth. En Fit3 activa Medir continuamente.",14,0xffbdcce1);
-  if(b==null)search();
+  if(b==null)search();else h.postDelayed(()->{if(checkSelfPermission(Build.VERSION.SDK_INT>=31?"android.permission.BLUETOOTH_SCAN":"android.permission.ACCESS_FINE_LOCATION")==0)search();},300);
  }
  void say(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
  public void onResume(){super.onResume();h.post(tick);}
