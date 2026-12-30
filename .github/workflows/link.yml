@@ -1,0 +1,32 @@
+name: PandaLink
+on:
+  workflow_dispatch:
+  push:
+    branches: [panda-pulse]
+    paths: ['bridge/**','.github/workflows/link.yml']
+permissions:
+  contents: write
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: |
+          mkdir -p bridge/src/main/res/drawable
+          cp logo.png bridge/src/main/res/drawable/panda.png
+          gradle -p bridge assembleDebug
+          cp bridge/build/outputs/apk/debug/*.apk downloads/PandaLink.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify downloads/PandaLink.apk
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add downloads/PandaLink.apk
+          git commit -m "Publish signed PandaLink test APK [skip ci]"
+          git pull --rebase origin panda-pulse
+          git push origin HEAD:refs/heads/panda-pulse
