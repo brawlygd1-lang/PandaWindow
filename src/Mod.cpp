@@ -39,8 +39,8 @@ void plate(CCNode* p,float x,float y,float w,float h,unsigned c,float r=7,float 
  }
  d->drawPolygon(v,24,rgba(c,a),0,rgba(c,0));p->addChild(d,-1);
 }
-CCLabelBMFont* txt(CCNode* p,std::string const& str,float x,float y,float scale,unsigned c=0xffffff,float maxW=500,bool small=false){
- auto l=CCLabelBMFont::create(str.c_str(),small?"chatFont.fnt":"bigFont.fnt");
+CCLabelBMFont* txt(CCNode* p,std::string const& str,float x,float y,float scale,unsigned c=0xffffff,float maxW=500,bool useChatFont=false){
+ auto l=CCLabelBMFont::create(str.c_str(),useChatFont?"chatFont.fnt":"bigFont.fnt");
  l->setColor(rgb(c));l->setPosition({x,y});
  l->setScale(std::min(scale,maxW/std::max(1.f,l->getContentSize().width)));p->addChild(l,2);return l;
 }
