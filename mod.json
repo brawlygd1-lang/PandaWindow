@@ -1,38 +1,19 @@
 {
-  "geode": "6.1.0",
-  "gd": { "win": "2.2091", "android": "2.2091" },
-  "id": "lukas.panda-keys",
-  "name": "PandaKeys",
-  "version": "v1.0.1",
-  "developer": "Lukas",
-  "description": "Configura tres teclas de tu teclado fisico: salto, siguiente y anterior Start Pos.",
-  "settings": {
-    "enabled": {
-      "name": "Activar PandaKeys",
-      "description": "Activa las teclas personalizadas dentro de los niveles.",
-      "type": "bool",
-      "default": true
-    },
-    "jump": {
-      "name": "Click / salto",
-      "description": "Pulsa la tecla que quieras usar para saltar. Mantener y soltar funcionan como un click normal.",
-      "type": "keybind",
-      "category": "gameplay",
-      "default": ["Space"]
-    },
-    "next": {
-      "name": "Siguiente Start Pos",
-      "description": "Avanza al siguiente Start Pos por posicion. Despues del ultimo vuelve al inicio.",
-      "type": "keybind",
-      "category": "gameplay",
-      "default": ["E"]
-    },
-    "previous": {
-      "name": "Anterior Start Pos",
-      "description": "Vuelve al Start Pos anterior. Desde el inicio salta al ultimo.",
-      "type": "keybind",
-      "category": "gameplay",
-      "default": ["Q"]
-    }
+  "geode":"6.1.0",
+  "gd":{"win":"2.2091","android":"2.2091"},
+  "id":"lukas.panda-pulse",
+  "name":"PandaPulse",
+  "developer":"Lukas",
+  "version":"v1.0.0",
+  "description":"Pulsoid en vivo, dos jugadores e historial local de progreso.",
+  "settings":{
+    "accounts":{"type":"button","name":"Pulsoid","buttons":{"open":"Conectar"}},
+    "enabled":{"type":"bool","name":"Mostrar pulso","default":true},
+    "two":{"type":"bool","name":"Dos jugadores","description":"Usa dos cuentas. Ambos comparten posicion, escala y animacion.","default":false},
+    "sync":{"type":"bool","name":"Latido segun BPM","description":"Desactiva para animar a 75 BPM constantes.","default":true},
+    "size":{"type":"float","name":"Tamano","default":1.0,"min":0.55,"max":2.0},
+    "x":{"type":"float","name":"Posicion horizontal","default":1.0,"min":0.0,"max":1.0},
+    "y":{"type":"float","name":"Posicion vertical","default":1.0,"min":0.0,"max":1.0},
+    "save":{"type":"bool","name":"Guardar records locales","description":"Guarda fecha, porcentaje y maximos de J1 y J2 en este dispositivo. Conecta J2 solo con su permiso.","default":true}
   }
 }

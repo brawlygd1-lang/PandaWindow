@@ -1,4 +1,4 @@
-name: Build PandaKeys
+name: Build PandaPulse
 on: [push, workflow_dispatch]
 permissions:
   contents: read
@@ -7,9 +7,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - run: g++ -std=c++23 -Wall -Wextra -Werror -pedantic tests/keys.cpp -o keys-test && ./keys-test
+      - run: g++ -std=c++23 -Wall -Wextra -Werror -pedantic tests/pulse.cpp -o keys-test && ./keys-test
+      - run: cargo test --manifest-path net/Cargo.toml
   mod:
-    needs: checks
     strategy:
       fail-fast: false
       matrix:
@@ -21,6 +21,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
+      - name: Build secure streaming client (Android)
+        if: matrix.target == 'Android64'
+        shell: bash
+        run: |
+          rustup target add aarch64-linux-android
+          export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          export CC_aarch64_linux_android=aarch64-linux-android23-clang
+          export AR_aarch64_linux_android=llvm-ar
+          cargo build --manifest-path net/Cargo.toml --release --target aarch64-linux-android
+      - name: Build secure streaming client (Windows)
+        if: matrix.target == 'Win64'
+        run: cargo build --manifest-path net/Cargo.toml --release --target x86_64-pc-windows-msvc
       - name: Build with Geode 6.1.0
         id: build
         uses: geode-sdk/build-geode-mod@dce36b35e1c3d9d8af92347760b12eba3caf4004
@@ -31,6 +43,29 @@ jobs:
           bindings-ref: 6a18740ca02332f6a2424fb14b8db39060717cb0
       - uses: actions/upload-artifact@v6
         with:
-          name: PandaKeys-${{ matrix.target }}
+          name: PandaPulse-${{ matrix.target }}
           path: ${{ steps.build.outputs.build-output }}/*.geode
           if-no-files-found: error
+  publish:
+    if: github.ref == 'refs/heads/panda-pulse' && github.event_name == 'push'
+    needs: [checks, mod]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v6
+        with:
+          name: PandaPulse-Android64
+          path: downloads/Android64
+      - uses: actions/download-artifact@v6
+        with:
+          name: PandaPulse-Win64
+          path: downloads/Win64
+      - run: |
+          python3 .github/verify.py
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add downloads/
+          git diff --staged --quiet || git commit -m "Publish verified PandaPulse packages [skip ci]"
+          git push origin HEAD:refs/heads/panda-pulse
