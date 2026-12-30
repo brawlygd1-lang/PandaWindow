@@ -7,7 +7,7 @@ for platform in ['Android64','Win64']:
         assert not z.testzip()
         assert 'logo.png' in z.namelist()
         meta=json.loads(z.read('mod.json'))
-        assert meta['id']==modid and meta['version']=='v1.0.0' and meta['geode']=='6.1.0'
+        assert meta['id']==modid and meta['version']=='v1.1.0' and meta['geode']=='6.1.0'
         if platform=='Android64':
             b=z.read(modid+'.android64.so')
             assert b[:5]==b'\x7fELF\x02' and struct.unpack_from('<H',b,18)[0]==183

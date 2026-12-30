@@ -1,3 +1,4 @@
+mod local;
 // No token is serialized, logged, or shared with the other player's worker.
 use std::{ffi::{c_char,CStr},sync::{Mutex,OnceLock},thread,time::{Duration,Instant},net::{TcpStream,ToSocketAddrs},io::ErrorKind};
 use serde_json::Value;
@@ -98,6 +99,7 @@ fn parse(t:&str)->Option<i32>{
  if i>1||k.is_null(){return}
  let key=CStr::from_ptr(k).to_string_lossy().trim().to_owned();
  pp_end(i);let j=Job(i,slot(i).epoch);
+ if manual==2 {j.set(1,"");if thread::Builder::new().spawn(move||local::listen(j,key)).is_err(){j.set(7,"");}return}
  if !valid(&key){j.set(6,"");return}j.set(1,"");
  if thread::Builder::new().spawn(move||j.run(key,manual!=0)).is_err(){j.set(6,"");}
 }

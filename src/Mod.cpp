@@ -84,34 +84,39 @@ protected:
  }
 };
 class Connect final:public Sheet{
- size_t player=0;bool manual=false;
+ size_t player=0;bool manual=false,local=true;
  TextInput* field=nullptr;CCLabelBMFont* status=nullptr;
  CCNode* qr=nullptr;std::string lastUrl;
  CCLabelBMFont* bpm[2]{};CCLabelBMFont* mode=nullptr;
  Button* toggle=nullptr;Button* browse=nullptr;Button* start=nullptr;Button* signout=nullptr;Button* registerBtn=nullptr;
  void select(size_t i){
-  player=i;field->setPasswordMode(manual);field->setString(manual?"":saved("client-id"));
-  field->setPlaceholder(manual?"Token personal":"Client ID publico");
-  mode->setString(manual?"TOKEN PERSONAL  /  SOLO ESTA SESION":"CLIENT ID  /  REGISTRA TU APP UNA VEZ");
+  player=i;field->setPasswordMode(local||manual);field->setString((local||manual)?"":saved("client-id"));
+  field->setPlaceholder(local?"Mismo celular: dejar vacio":manual?"Token personal":"Client ID publico");
+  mode->setString(local?"PANDALINK   /   CLAVE SOLO PARA WI-FI":manual?"TOKEN PERSONAL  /  SOLO ESTA SESION":"PULSOID BRO  /  CLIENT ID");
   lastUrl.clear();if(qr){qr->removeFromParent();qr=nullptr;}
   refresh(0);
  }
  void connect(){
-  auto key=field->getString();if(key.size()<8){status->setString(manual?"Falta el token":"Falta el Client ID");return;}
+  auto key=field->getString();if(local){
+   if(!key.empty()&&key.size()!=20){FLAlertLayer::create("PandaLink","Usa los 20 caracteres de la clave Wi-Fi o deja el campo vacio para este celular.","OK")->show();return;}
+   if(player==1)Mod::get()->setSettingValue<bool>("two",true);
+   pp_begin(player,key.c_str(),2);field->setString("");refresh(0);return;
+  }
+  if(key.size()<8){status->setString(manual?"Falta el token":"Falta el Client ID");return;}
   if(!manual)Mod::get()->setSavedValue("client-id",key);
   if(player==1)Mod::get()->setSettingValue<bool>("two",true);
   pp_begin(player,key.c_str(),manual);if(manual)field->setString("");refresh(0);
  }
  void refresh(float){
-  const char* states[]={"Sin conectar","Conectando...","Autoriza desde tu celular","Esperando sensor","En vivo","Reconectando...","Revisa acceso o ID"};
+  const char* states[]={"Sin conectar","Conectando...","Autoriza desde tu celular","Esperando sensor","En vivo","Reconectando...","Revisa acceso o ID","Puerto ocupado"};
   int s=pp_status(player);
   for(size_t i=0;i<2;i++){
    auto n=pp_bpm(i);
    auto line=std::string(i==player?"> ":"")+"J"+std::to_string(i+1)+"   "+bpmText(n)+" BPM";
    bpm[i]->setString(line.c_str());bpm[i]->setColor(rgb(i==player?ice:muted));
   }
-  auto line=std::string(player?"J2   /   ":"J1   /   ")+states[std::clamp(s,0,6)];
-  status->setString(line.c_str());status->setColor(rgb(s==6?pink:ice));
+  auto line=std::string(player?"J2   /   ":"J1   /   ")+states[std::clamp(s,0,7)];
+  status->setString(line.c_str());status->setColor(rgb(s>=6?pink:ice));
   unsigned char url[520]={};pp_url(player,url,sizeof(url));std::string link(reinterpret_cast<char*>(url));
   bool pending=!link.empty();
   if(link!=lastUrl){
@@ -131,7 +136,7 @@ class Connect final:public Sheet{
    }
   }
   toggle->setVisible(!pending);browse->setVisible(pending);field->setVisible(!pending);mode->setVisible(!pending);
-  registerBtn->setVisible(!pending&&!manual);start->setVisible(!pending);
+  registerBtn->setVisible(!pending&&!local&&!manual);start->setVisible(!pending);
   signout->setPosition({pending?92.f:254.f,pending?70.f:86.f});
  }
  bool setup(){
@@ -144,7 +149,7 @@ class Connect final:public Sheet{
    b->setPosition({x,197});m_mainLayer->addChild(b,5);
   }
   status=txt(m_mainLayer,"J1 / Sin conectar",181,168,.36f,ice);
-  mode=txt(m_mainLayer,"CLIENT ID  /  REGISTRA TU APP UNA VEZ",181,148,.42f,muted,316,true);
+  mode=txt(m_mainLayer,"PULSOID BRO  /  CLIENT ID",181,148,.42f,muted,316,true);
   field=TextInput::create(310,"Client ID publico","chatFont.fnt");field->setMaxCharCount(512);
   field->setFilter("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~");
   field->setPosition({181,124});m_mainLayer->addChild(field,4);
@@ -152,8 +157,8 @@ class Connect final:public Sheet{
   signout=chip(m_mainLayer,"Desconectar",254,86,138,0x773449,[this](Button*){pp_end(player);select(player);});
   browse=chip(m_mainLayer,"Abrir Pulsoid",92,110,143,ice,[this](Button*){if(!lastUrl.empty())web::openLinkInBrowser(lastUrl);});
   registerBtn=chip(m_mainLayer,"Crear Client ID",254,51,138,panel,[](Button*){web::openLinkInBrowser("https://pulsoid.net/ui/api-clients");});
-  toggle=chip(m_mainLayer,"ID / Token",107,51,138,panel,[this](Button*){manual=!manual;select(player);});
-  txt(m_mainLayer,"Acceso por sesion. J2 comparte sus maximos en este equipo.",181,18,.43f,muted,327,true);
+  toggle=chip(m_mainLayer,"Cambiar modo",107,51,138,panel,[this](Button*){if(local)local=false;else if(!manual)manual=true;else{local=true;manual=false;}select(player);});
+  txt(m_mainLayer,"PandaLink: inicia el sensor en la app Android. J2 comparte maximos.",181,18,.43f,muted,327,true);
   select(0);schedule(schedule_selector(Connect::refresh),.3f);return true;
  }
 public:
@@ -168,7 +173,7 @@ class History final:public Sheet{
   txt(table,"J1",262,198,.34f,ice);txt(table,"J2",311,198,.34f,ice);
   if(rows.empty()){
    txt(table,"Aun no hay records",181,136,.5f);
-   txt(table,"Supera tu mejor porcentaje con Pulsoid conectado",181,110,.5f,muted,308,true);
+   txt(table,"Supera tu mejor porcentaje con el sensor conectado",181,110,.5f,muted,308,true);
   }
   for(int i=0;i<5&&page*5+i<int(rows.size());i++){
    auto r=rows[page*5+i];float y=174-i*26;
@@ -185,7 +190,7 @@ class History final:public Sheet{
   key=historyKey(level);rows=pulse::decode(saved(key));
   chip(m_mainLayer,"<",43,28,44,panel,[this](Button*){--page;render();});
   chip(m_mainLayer,">",319,28,44,panel,[this](Button*){++page;render();});
-  chip(m_mainLayer,"Pulsoid",119,22,88,ice,[](Button*){Connect::open();});
+  chip(m_mainLayer,"Sensores",119,22,88,ice,[](Button*){Connect::open();});
   chip(m_mainLayer,"Borrar",243,22,88,panel,[this](Button*){
     geode::createQuickPopup("PandaPulse","Borrar los registros de este nivel?","Cancelar","Borrar",
       [self=Ref<History>(this)](FLAlertLayer*,bool yes){if(yes){Mod::get()->setSavedValue(self->key,std::string{});self->rows.clear();self->render();}});
@@ -313,7 +318,7 @@ class $modify(PandaPulsePause,PauseLayer){
  void customSetup(){
   PauseLayer::customSetup();
   auto size=CCDirector::sharedDirector()->getWinSize();
-  chip(this,"Pulsoid",size.width-65,49,78,0x85284B,[](Button*){Connect::open();});
+  chip(this,"Sensores",size.width-65,49,78,0x85284B,[](Button*){Connect::open();});
  }
 };
 $execute{
